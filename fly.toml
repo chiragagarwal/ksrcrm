@@ -16,7 +16,7 @@ primary_region = 'iad'
   processes = ['app']
 
 [env]
-  HOSTNAME=0.0.0.0
+  HOSTNAME = "0.0.0.0"
 
 [[vm]]
   memory = '256mb'
