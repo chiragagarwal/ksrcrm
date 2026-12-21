@@ -1,0 +1,244 @@
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const initSqlJs = require('sql.js');
+
+const DATA_DIR = path.join(__dirname, '..', 'data');
+const DB_PATH = path.join(DATA_DIR, 'ksr-crm.sqlite');
+
+let db = null;
+let inTransaction = false;
+
+function ensureDataDir() {
+  if (!fs.existsSync(DATA_DIR)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+}
+
+function persist() {
+  if (!db || inTransaction) return;
+  ensureDataDir();
+  const data = db.export();
+  const buffer = Buffer.from(data);
+  const tmpPath = `${DB_PATH}.tmp`;
+  fs.writeFileSync(tmpPath, buffer);
+  fs.renameSync(tmpPath, DB_PATH);
+}
+
+async function initDb() {
+  ensureDataDir();
+  const SQL = await initSqlJs();
+
+  if (fs.existsSync(DB_PATH)) {
+    const fileBuffer = fs.readFileSync(DB_PATH);
+    db = new SQL.Database(fileBuffer);
+  } else {
+    db = new SQL.Database();
+  }
+
+  db.run('PRAGMA foreign_keys = ON;');
+
+  db.run(`
+    CREATE TABLE IF NOT EXISTS app_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      phone TEXT UNIQUE NOT NULL,
+      role TEXT NOT NULL CHECK (role IN ('owner', 'sales')),
+      password_hash TEXT NOT NULL,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS enquiries (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      customer_name TEXT NOT NULL,
+      customer_phone TEXT NOT NULL,
+      product_name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'contacted', 'completed')),
+      assigned_to INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_by INTEGER NOT NULL REFERENCES users(id),
+      assigned_at TEXT,
+      last_reminder_at TEXT,
+      reminder_count INTEGER NOT NULL DEFAULT 0,
+      first_called_at TEXT,
+      last_called_at TEXT,
+      call_count INTEGER NOT NULL DEFAULT 0,
+      completion_notes TEXT,
+      completed_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS call_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      enquiry_id INTEGER NOT NULL REFERENCES enquiries(id) ON DELETE CASCADE,
+      staff_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      called_at TEXT NOT NULL,
+      token_id TEXT
+    );
+
+    CREATE TABLE IF NOT EXISTS call_tokens (
+      token TEXT PRIMARY KEY,
+      enquiry_id INTEGER NOT NULL REFERENCES enquiries(id) ON DELETE CASCADE,
+      staff_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      expires_at TEXT NOT NULL,
+      used_at TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS notifications (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      enquiry_id INTEGER REFERENCES enquiries(id) ON DELETE CASCADE,
+      type TEXT NOT NULL,
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      is_read INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      endpoint TEXT UNIQUE NOT NULL,
+      p256dh TEXT NOT NULL,
+      auth TEXT NOT NULL,
+      user_agent TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_enquiries_status ON enquiries(status);
+    CREATE INDEX IF NOT EXISTS idx_enquiries_assigned ON enquiries(assigned_to);
+    CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_call_logs_enquiry ON call_logs(enquiry_id, called_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_call_tokens_expires ON call_tokens(expires_at);
+  `);
+
+  // Initialize default settings if absent
+  const defaults = {
+    business_name: process.env.BUSINESS_NAME || 'KSR CRM',
+    reminder_interval_minutes: String(
+      Math.max(1, parseInt(process.env.REMINDER_INTERVAL_MINUTES || '120', 10) || 120)
+    ),
+    jwt_secret: process.env.JWT_SECRET || crypto.randomBytes(48).toString('hex'),
+  };
+
+  for (const [key, value] of Object.entries(defaults)) {
+    const existing = get('SELECT value FROM app_settings WHERE key = ?', [key]);
+    if (!existing) {
+      db.run('INSERT INTO app_settings (key, value) VALUES (?, ?)', [key, value]);
+    }
+  }
+
+  persist();
+  return db;
+}
+
+function normalizeParams(params) {
+  if (!params) return [];
+  return params.map((p) => (p === undefined ? null : p));
+}
+
+function all(sql, params = []) {
+  const stmt = db.prepare(sql);
+  try {
+    stmt.bind(normalizeParams(params));
+    const rows = [];
+    while (stmt.step()) {
+      rows.push(stmt.getAsObject());
+    }
+    return rows;
+  } finally {
+    stmt.free();
+  }
+}
+
+function get(sql, params = []) {
+  const stmt = db.prepare(sql);
+  try {
+    stmt.bind(normalizeParams(params));
+    if (stmt.step()) {
+      return stmt.getAsObject();
+    }
+    return null;
+  } finally {
+    stmt.free();
+  }
+}
+
+function run(sql, params = []) {
+  db.run(sql, normalizeParams(params));
+  const changes = db.getRowsModified();
+  const idRow = get('SELECT last_insert_rowid() AS id');
+  persist();
+  return {
+    changes,
+    lastInsertRowid: idRow ? idRow.id : null,
+  };
+}
+
+function transaction(fn) {
+  if (inTransaction) {
+    return fn();
+  }
+  inTransaction = true;
+  db.run('BEGIN TRANSACTION;');
+  try {
+    const result = fn();
+    db.run('COMMIT;');
+    inTransaction = false;
+    persist();
+    return result;
+  } catch (err) {
+    try {
+      db.run('ROLLBACK;');
+    } catch (_) {
+      // ignore rollback failure if already rolled back
+    }
+    inTransaction = false;
+    throw err;
+  }
+}
+
+function getSetting(key, fallback = null) {
+  const row = get('SELECT value FROM app_settings WHERE key = ?', [key]);
+  return row ? row.value : fallback;
+}
+
+function setSetting(key, value) {
+  const existing = get('SELECT key FROM app_settings WHERE key = ?', [key]);
+  if (existing) {
+    run('UPDATE app_settings SET value = ? WHERE key = ?', [String(value), key]);
+  } else {
+    run('INSERT INTO app_settings (key, value) VALUES (?, ?)', [key, String(value)]);
+  }
+}
+
+function getPublicSettings() {
+  return {
+    business_name: getSetting('business_name', 'KSR CRM'),
+    reminder_interval_minutes: Math.max(
+      1,
+      parseInt(getSetting('reminder_interval_minutes', '120'), 10) || 120
+    ),
+  };
+}
+
+module.exports = {
+  initDb,
+  all,
+  get,
+  run,
+  transaction,
+  persist,
+  getSetting,
+  setSetting,
+  getPublicSettings,
+  DB_PATH,
+};
