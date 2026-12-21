@@ -14,6 +14,7 @@ primary_region = 'iad'
   auto_start_machines = true
   min_machines_running = 0
   processes = ['app']
+  HOSTNAME=0.0.0.0
 
 [[vm]]
   memory = '256mb'
