@@ -50,6 +50,8 @@
     pendingDeepLinkId: null,
     lastKnownNotifId: null,
     createDraftFiles: [], // queued File[] for Create Enquiry form
+    createDraftAudio: [], // queued { file, duration_sec, previewUrl }[] for Create Enquiry form
+    activeRecorder: null, // { recorder, stream, timer, startedAt, key }
     lightbox: null, // { images, index, enquiryId, canDeleteFn }
   };
 
@@ -83,6 +85,9 @@
     copy: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
     camera: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>`,
     image: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>`,
+    mic: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" y1="19" x2="12" y2="23"/><line x1="8" y1="23" x2="16" y2="23"/></svg>`,
+    upload: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>`,
+    stop: `<svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><rect x="4" y="4" width="16" height="16" rx="3"/></svg>`,
     trash: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>`,
   };
 
@@ -280,6 +285,244 @@
               <div class="thumb-item">
                 <img src="${url}" alt="preview" />
                 <button type="button" class="thumb-remove" data-remove-draft="${containerId}:${idx}" aria-label="Remove">×</button>
+              </div>`;
+          })
+          .join('')}
+      </div>
+    `;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Voice Recorder, Audio Uploader & Player Helpers
+  // ---------------------------------------------------------------------------
+  function formatDuration(sec) {
+    const s = Math.max(0, Math.round(Number(sec) || 0));
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  }
+
+  function pickAudioMimeType() {
+    if (typeof MediaRecorder === 'undefined') return '';
+    const candidates = [
+      'audio/mp4',
+      'audio/webm;codecs=opus',
+      'audio/webm',
+      'audio/ogg;codecs=opus',
+    ];
+    for (const mime of candidates) {
+      try {
+        if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(mime)) {
+          return mime;
+        }
+      } catch (_) {}
+    }
+    return '';
+  }
+
+  function stopActiveRecorder(discard = false) {
+    const active = state.activeRecorder;
+    if (!active) return;
+    clearInterval(active.timer);
+    if (discard) active.discard = true;
+    try {
+      if (active.recorder && active.recorder.state !== 'inactive') {
+        active.recorder.stop();
+      }
+    } catch (_) {}
+    if (active.stream) {
+      active.stream.getTracks().forEach((tr) => tr.stop());
+    }
+    state.activeRecorder = null;
+  }
+
+  async function uploadEnquiryAudio(enquiryId, category, items) {
+    if (!items || !items.length) return [];
+    const fd = new FormData();
+    fd.append('category', category);
+    const durations = [];
+    for (const item of items) {
+      fd.append('audio', item.file);
+      durations.push(item.duration_sec || null);
+    }
+    fd.append('durations', JSON.stringify(durations));
+    const res = await api(`/api/enquiries/${enquiryId}/audio`, {
+      method: 'POST',
+      body: fd,
+    });
+    return res.audio || [];
+  }
+
+  function renderVoicePickerControls(prefix) {
+    return `
+      <div class="voice-controls-row">
+        <button type="button" class="voice-btn" id="${prefix}-rec-btn">
+          ${ICONS.mic} <span>${esc(t('record_voice'))}</span>
+        </button>
+        <label class="voice-btn" for="${prefix}-aud-input">
+          ${ICONS.upload} <span>${esc(t('upload_audio'))}</span>
+        </label>
+        <input id="${prefix}-aud-input" type="file" accept="audio/*" multiple class="sr-only" />
+      </div>
+      <div class="field-help">${esc(t('audio_hint'))}</div>
+      <div id="${prefix}-audio-wrap"></div>
+    `;
+  }
+
+  function renderDraftAudioList(items, prefix) {
+    if (!items || !items.length) return '';
+    return `
+      <div class="audio-list">
+        ${items
+          .map((item, idx) => {
+            if (!item.previewUrl) item.previewUrl = URL.createObjectURL(item.file);
+            const durLabel = item.duration_sec ? ` • ${formatDuration(item.duration_sec)}` : '';
+            return `
+              <div class="audio-card">
+                <div class="audio-card-top">
+                  <span class="audio-card-name">🎤 ${esc(item.file.name || `Voice note ${idx + 1}`)}${durLabel}</span>
+                  <button type="button" class="audio-del-btn" data-remove-audio-draft="${prefix}:${idx}" aria-label="Remove">${ICONS.close}</button>
+                </div>
+                <audio controls preload="metadata" src="${item.previewUrl}"></audio>
+              </div>`;
+          })
+          .join('')}
+      </div>
+    `;
+  }
+
+  function bindVoiceWidget(rootEl, prefix, targetList, onImmediateItems = null) {
+    const recBtn = rootEl.querySelector(`#${prefix}-rec-btn`);
+    const fileInput = rootEl.querySelector(`#${prefix}-aud-input`);
+    const wrap = rootEl.querySelector(`#${prefix}-audio-wrap`);
+    if (!recBtn || !fileInput) return;
+
+    const redraw = () => {
+      if (!wrap || onImmediateItems) return;
+      wrap.innerHTML = renderDraftAudioList(targetList, prefix);
+      wrap.querySelectorAll('[data-remove-audio-draft]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = parseInt(btn.dataset.removeAudioDraft.split(':')[1], 10);
+          const removed = targetList.splice(idx, 1)[0];
+          if (removed && removed.previewUrl) {
+            try { URL.revokeObjectURL(removed.previewUrl); } catch (_) {}
+          }
+          redraw();
+        });
+      });
+    };
+
+    const setBtnRecording = (isRec, elapsedSec = 0) => {
+      if (isRec) {
+        recBtn.classList.add('is-recording');
+        recBtn.innerHTML = `<span class="rec-dot"></span><span>${esc(t('stop_recording'))} (${formatDuration(elapsedSec)})</span>`;
+      } else {
+        recBtn.classList.remove('is-recording');
+        recBtn.innerHTML = `${ICONS.mic} <span>${esc(t('record_voice'))}</span>`;
+      }
+    };
+
+    recBtn.addEventListener('click', async () => {
+      if (state.activeRecorder && state.activeRecorder.key === prefix) {
+        stopActiveRecorder(false);
+        return;
+      }
+      if (state.activeRecorder) {
+        stopActiveRecorder(true);
+      }
+
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
+        showToast(t('mic_denied'), 'error');
+        return;
+      }
+
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const chosenMime = pickAudioMimeType();
+        const recorder = chosenMime
+          ? new MediaRecorder(stream, { mimeType: chosenMime })
+          : new MediaRecorder(stream);
+
+        const chunks = [];
+        const startedAt = Date.now();
+        const recState = { recorder, stream, timer: null, startedAt, key: prefix, discard: false };
+        state.activeRecorder = recState;
+        setBtnRecording(true, 0);
+
+        recState.timer = setInterval(() => {
+          const sec = (Date.now() - startedAt) / 1000;
+          setBtnRecording(true, sec);
+        }, 500);
+
+        recorder.ondataavailable = (ev) => {
+          if (ev.data && ev.data.size > 0) chunks.push(ev.data);
+        };
+
+        recorder.onstop = async () => {
+          clearInterval(recState.timer);
+          stream.getTracks().forEach((tr) => tr.stop());
+          if (state.activeRecorder === recState) state.activeRecorder = null;
+          setBtnRecording(false);
+          if (recState.discard || !chunks.length) return;
+
+          const durationSec = Math.max(1, (Date.now() - startedAt) / 1000);
+          const actualMime = (recorder.mimeType || chosenMime || 'audio/webm').split(';')[0];
+          const ext = actualMime.includes('mp4') ? 'm4a' : actualMime.includes('ogg') ? 'ogg' : 'webm';
+          const blob = new Blob(chunks, { type: actualMime });
+          const file = new File([blob], `voice-${Date.now()}.${ext}`, { type: actualMime });
+          const item = { file, duration_sec: durationSec };
+
+          if (onImmediateItems) {
+            await onImmediateItems([item]);
+          } else {
+            if (targetList.length < 10) targetList.push(item);
+            redraw();
+          }
+        };
+
+        recorder.start();
+      } catch (_) {
+        showToast(t('mic_denied'), 'error');
+        setBtnRecording(false);
+      }
+    });
+
+    fileInput.addEventListener('change', async (e) => {
+      const files = Array.from(e.target.files || []);
+      e.target.value = '';
+      if (!files.length) return;
+      const items = files.map((file) => ({ file, duration_sec: null }));
+      if (onImmediateItems) {
+        await onImmediateItems(items);
+      } else {
+        for (const it of items) {
+          if (targetList.length < 10) targetList.push(it);
+        }
+        redraw();
+      }
+    });
+
+    redraw();
+  }
+
+  function renderSavedAudioList(items, canDeleteFn) {
+    if (!items || !items.length) {
+      return `<div style="font-size:12.5px;color:var(--slate-400);margin-top:4px;">${esc(t('no_audio_yet'))}</div>`;
+    }
+    return `
+      <div class="audio-list">
+        ${items
+          .map((aud) => {
+            const dur = aud.duration_sec ? ` • ${formatDuration(aud.duration_sec)}` : '';
+            const meta = `${aud.uploaded_by_name ? `${aud.uploaded_by_name} • ` : ''}${timeAgo(aud.created_at)}${dur}`;
+            const showDel = canDeleteFn && canDeleteFn(aud);
+            return `
+              <div class="audio-card">
+                <div class="audio-card-top">
+                  <span class="audio-card-name">🎤 ${esc(meta)}</span>
+                  ${showDel ? `<button type="button" class="audio-del-btn" data-delete-audio="${aud.id}" aria-label="Delete">${ICONS.trash}</button>` : ''}
+                </div>
+                <audio controls preload="metadata" src="${esc(aud.url)}"></audio>
               </div>`;
           })
           .join('')}
@@ -668,6 +911,7 @@
   }
 
   function closeSheet() {
+    stopActiveRecorder(true);
     sheetRoot.classList.add('hidden');
     sheetRoot.setAttribute('aria-hidden', 'true');
     sheetRoot.innerHTML = '';
@@ -885,6 +1129,7 @@
   function openCompleteSheet(enquiry) {
     const quickTags = t('quick_tags');
     const draftFiles = [];
+    const draftAudio = [];
 
     const notCalledWarning =
       enquiry.call_count === 0
@@ -940,6 +1185,10 @@
           <div class="field-help">${esc(t('upload_photos_hint'))}</div>
           <div id="complete-thumbs-wrap"></div>
         </div>
+        <div class="field">
+          <label>${esc(t('completion_audio'))}</label>
+          ${renderVoicePickerControls('complete-voice')}
+        </div>
         <div class="button-row">
           <button type="button" class="btn btn-secondary" data-close-sheet>${esc(t('cancel'))}</button>
           <button type="submit" class="btn btn-emerald" id="complete-submit-btn">${ICONS.check} ${esc(t('mark_complete'))}</button>
@@ -967,8 +1216,11 @@
       drawCompleteDrafts();
     });
 
+    bindVoiceWidget(sheetRoot, 'complete-voice', draftAudio);
+
     sheetRoot.querySelector('#complete-form').addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (state.activeRecorder) stopActiveRecorder(true);
       const errBox = sheetRoot.querySelector('#complete-error');
       const submitBtn = sheetRoot.querySelector('#complete-submit-btn');
       const notes = notesEl.value.trim();
@@ -979,10 +1231,18 @@
       }
       errBox.classList.add('hidden');
       submitBtn.disabled = true;
-      submitBtn.textContent = draftFiles.length ? t('uploading_photos') : t('saving');
+      submitBtn.textContent = draftFiles.length
+        ? t('uploading_photos')
+        : draftAudio.length
+        ? t('uploading_audio')
+        : t('saving');
       try {
         if (draftFiles.length > 0) {
           await uploadEnquiryImages(enquiry.id, 'completion', draftFiles);
+        }
+        if (draftAudio.length > 0) {
+          submitBtn.textContent = t('uploading_audio');
+          await uploadEnquiryAudio(enquiry.id, 'completion', draftAudio);
         }
         await api(`/api/enquiries/${enquiry.id}/complete`, {
           method: 'POST',
@@ -1028,6 +1288,9 @@
 
       const enquiryImgs = enquiry.enquiry_images || [];
       const completionImgs = enquiry.completion_images || [];
+      const enquiryAudio = enquiry.enquiry_audio || [];
+      const completionAudio = enquiry.completion_audio || [];
+      const canDeleteAudioFn = (aud) => isOwner || (aud.uploaded_by === state.user.id && aud.category === 'completion');
 
       const renderGallery = (imgs, gridKey) => {
         if (!imgs.length) return `<div style="font-size:12.5px;color:var(--slate-400);margin-top:4px;">${esc(t('no_photos_yet'))}</div>`;
@@ -1105,8 +1368,14 @@
           ${renderGallery(enquiryImgs, 'enquiry')}
         </div>
 
+        <div class="detail-block">
+          <div class="detail-label" style="margin-bottom:6px;">${esc(t('enquiry_audio'))} (${enquiryAudio.length})</div>
+          ${isOwner && enquiryAudio.length < 10 ? renderVoicePickerControls('detail-eq-voice') : ''}
+          ${renderSavedAudioList(enquiryAudio, canDeleteAudioFn)}
+        </div>
+
         ${
-          enquiry.completion_notes || completionImgs.length > 0 || enquiry.status === 'completed'
+          enquiry.completion_notes || completionImgs.length > 0 || completionAudio.length > 0 || enquiry.status === 'completed'
             ? `<div class="detail-block" style="background:var(--emerald-50);border-color:#a7f3d0;">
                 <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
                   <div class="detail-label" style="color:var(--emerald-700);margin:0;">${esc(t('completion_notes_label'))}${enquiry.completed_at ? ` • ${esc(formatDateTime(enquiry.completed_at))}` : ''}</div>
@@ -1122,6 +1391,9 @@
                   }
                 </div>
                 ${renderGallery(completionImgs, 'completion')}
+                <div class="detail-label" style="color:var(--emerald-700);margin:12px 0 6px;">${esc(t('completion_audio'))} (${completionAudio.length})</div>
+                ${!isManager && completionAudio.length < 10 ? renderVoicePickerControls('detail-comp-voice') : ''}
+                ${renderSavedAudioList(completionAudio, canDeleteAudioFn)}
               </div>`
             : ''
         }
@@ -1227,6 +1499,46 @@
         });
       }
 
+      // Immediate voice recorder / uploader inside Detail sheet
+      if (isOwner && enquiryAudio.length < 10) {
+        bindVoiceWidget(sheetRoot, 'detail-eq-voice', [], async (items) => {
+          showToast(t('uploading_audio'), 'info');
+          try {
+            const added = await uploadEnquiryAudio(id, 'enquiry', items);
+            showToast(`${added.length} ${t('audio_uploaded')}`, 'success');
+            await loadAllData({ quiet: true });
+            openEnquiryDetail(id);
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        });
+      }
+      if (!isManager && completionAudio.length < 10) {
+        bindVoiceWidget(sheetRoot, 'detail-comp-voice', [], async (items) => {
+          showToast(t('uploading_audio'), 'info');
+          try {
+            const added = await uploadEnquiryAudio(id, 'completion', items);
+            showToast(`${added.length} ${t('audio_uploaded')}`, 'success');
+            await loadAllData({ quiet: true });
+            openEnquiryDetail(id);
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        });
+      }
+      sheetRoot.querySelectorAll('[data-delete-audio]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          if (!window.confirm(t('delete_audio_confirm'))) return;
+          try {
+            await api(`/api/audio/${parseInt(btn.dataset.deleteAudio, 10)}`, { method: 'DELETE' });
+            await loadAllData({ quiet: true });
+            openEnquiryDetail(id);
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        });
+      });
+
       sheetRoot.querySelector('#detail-call-btn')?.addEventListener('click', () => {
         closeSheet();
         handleCallNow(enquiry.id);
@@ -1295,6 +1607,7 @@
 
   function openEditEnquirySheet(enquiry) {
     const draftFiles = [];
+    const draftAudio = [];
     const drawDrafts = () => {
       const wrap = sheetRoot.querySelector('#edit-eq-thumbs-wrap');
       if (!wrap) return;
@@ -1337,6 +1650,10 @@
           <input id="edit-eq-img-input" type="file" accept="image/*" multiple class="sr-only" />
           <div id="edit-eq-thumbs-wrap"></div>
         </div>
+        <div class="field">
+          <label>${esc(t('enquiry_audio'))}</label>
+          ${renderVoicePickerControls('edit-eq-voice')}
+        </div>
         <div class="button-row">
           <button type="button" class="btn btn-secondary" data-close-sheet>${esc(t('cancel'))}</button>
           <button type="submit" class="btn btn-primary">${esc(t('save_changes'))}</button>
@@ -1352,8 +1669,11 @@
       drawDrafts();
     });
 
+    bindVoiceWidget(sheetRoot, 'edit-eq-voice', draftAudio);
+
     sheetRoot.querySelector('#edit-eq-form').addEventListener('submit', async (e) => {
       e.preventDefault();
+      if (state.activeRecorder) stopActiveRecorder(true);
       const fd = new FormData(e.target);
       const errBox = sheetRoot.querySelector('#edit-eq-error');
       try {
@@ -1368,6 +1688,9 @@
         });
         if (draftFiles.length) {
           await uploadEnquiryImages(enquiry.id, 'enquiry', draftFiles);
+        }
+        if (draftAudio.length) {
+          await uploadEnquiryAudio(enquiry.id, 'enquiry', draftAudio);
         }
         showToast(t('synced'), 'success');
         closeSheet();
@@ -2130,6 +2453,11 @@
         ? `<span class="photo-count-badge">${ICONS.image} ${e.image_count}</span>`
         : '';
 
+    const audioMeta =
+      e.audio_count > 0
+        ? `<span class="audio-count-badge">${ICONS.mic} ${e.audio_count}</span>`
+        : '';
+
     const timeMeta =
       e.status === 'pending' && e.next_reminder_at
         ? `<span class="meta-item">${ICONS.clock} ${esc(formatCountdown(e.next_reminder_at))}</span>`
@@ -2177,6 +2505,7 @@
           ${phoneMeta}
           ${assignedMeta}
           ${photoMeta}
+          ${audioMeta}
           ${reminderMeta}
           ${timeMeta}
           ${e.call_count > 0 ? `<span class="meta-item">• ${e.call_count} ${esc(t('calls'))}</span>` : ''}
@@ -2224,6 +2553,10 @@
             <input id="create-eq-img-input" type="file" accept="image/*" multiple class="sr-only" />
             <div class="field-help">${esc(t('upload_photos_hint'))}</div>
             <div id="create-thumbs-wrap">${renderDraftThumbs(state.createDraftFiles, 'create')}</div>
+          </div>
+          <div class="field">
+            <label>${esc(t('enquiry_audio'))}</label>
+            ${renderVoicePickerControls('create-eq-voice')}
           </div>
           <div class="field">
             <label for="eq-staff">${esc(t('assign_to_label'))}</label>
@@ -2544,11 +2877,13 @@
       bindCreateThumbs();
     });
     bindCreateThumbs();
+    bindVoiceWidget(appEl, 'create-eq-voice', state.createDraftAudio);
 
     const createForm = appEl.querySelector('#create-eq-form');
     if (createForm) {
       createForm.addEventListener('submit', async (e) => {
         e.preventDefault();
+        if (state.activeRecorder) stopActiveRecorder(true);
         const fd = new FormData(createForm);
         const errBox = appEl.querySelector('#create-eq-error');
         const btn = appEl.querySelector('#create-eq-btn');
@@ -2571,6 +2906,11 @@
             btn.textContent = t('uploading_photos');
             await uploadEnquiryImages(created.id, 'enquiry', state.createDraftFiles);
             state.createDraftFiles = [];
+          }
+          if (state.createDraftAudio.length > 0) {
+            btn.textContent = t('uploading_audio');
+            await uploadEnquiryAudio(created.id, 'enquiry', state.createDraftAudio);
+            state.createDraftAudio = [];
           }
           showToast(t('synced'), 'success');
           state.activeTab = 'pipeline';

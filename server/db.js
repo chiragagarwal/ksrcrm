@@ -71,6 +71,19 @@ async function initDb() {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS enquiry_audio (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      enquiry_id INTEGER NOT NULL REFERENCES enquiries(id) ON DELETE CASCADE,
+      category TEXT NOT NULL CHECK (category IN ('enquiry', 'completion')),
+      filename TEXT NOT NULL,
+      original_name TEXT,
+      mime_type TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL,
+      duration_sec REAL,
+      uploaded_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS enquiries (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       customer_name TEXT NOT NULL,
@@ -136,6 +149,7 @@ async function initDb() {
     CREATE INDEX IF NOT EXISTS idx_call_logs_enquiry ON call_logs(enquiry_id, called_at DESC);
     CREATE INDEX IF NOT EXISTS idx_call_tokens_expires ON call_tokens(expires_at);
     CREATE INDEX IF NOT EXISTS idx_images_enquiry ON enquiry_images(enquiry_id, category, id ASC);
+    CREATE INDEX IF NOT EXISTS idx_audio_enquiry ON enquiry_audio(enquiry_id, category, id ASC);
   `);
 
   // Safe migration for existing databases created before preferred_lang existed

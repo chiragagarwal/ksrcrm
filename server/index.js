@@ -49,6 +49,8 @@ const TOKEN_TTL_DAYS = 30;
 const CALL_TOKEN_TTL_SECONDS = 90;
 const MAX_IMAGES_PER_CATEGORY = 10;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024; // 8 MB per image
+const MAX_AUDIO_PER_CATEGORY = 10;
+const MAX_AUDIO_BYTES = 15 * 1024 * 1024; // 15 MB per voice note
 
 // Allowed image MIME types -> safe file extension
 const ALLOWED_IMAGE_TYPES = {
@@ -59,6 +61,25 @@ const ALLOWED_IMAGE_TYPES = {
   'image/gif': '.gif',
   'image/heic': '.heic',
   'image/heif': '.heif',
+};
+
+// Allowed audio MIME types -> safe file extension (supports Android Chrome & iPhone Safari recordings + uploads)
+const ALLOWED_AUDIO_TYPES = {
+  'audio/webm': '.webm',
+  'video/webm': '.webm',
+  'audio/mp4': '.m4a',
+  'audio/x-m4a': '.m4a',
+  'audio/m4a': '.m4a',
+  'audio/aac': '.aac',
+  'audio/ogg': '.ogg',
+  'audio/opus': '.opus',
+  'audio/mpeg': '.mp3',
+  'audio/mp3': '.mp3',
+  'audio/wav': '.wav',
+  'audio/x-wav': '.wav',
+  'audio/3gpp': '.3gp',
+  'audio/amr': '.amr',
+  'audio/flac': '.flac',
 };
 
 const uploadStorage = multer.diskStorage({
@@ -82,6 +103,33 @@ const uploadImages = multer({
     const mime = String(file.mimetype || '').toLowerCase();
     if (!ALLOWED_IMAGE_TYPES[mime]) {
       return cb(new Error('Only image files (JPG, PNG, WEBP, GIF, HEIC) are allowed'));
+    }
+    cb(null, true);
+  },
+});
+
+const audioStorage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+    cb(null, UPLOADS_DIR);
+  },
+  filename: (req, file, cb) => {
+    const baseMime = String(file.mimetype || '').split(';')[0].trim().toLowerCase();
+    const ext = ALLOWED_AUDIO_TYPES[baseMime] || '.webm';
+    cb(null, `voice-${crypto.randomUUID()}${ext}`);
+  },
+});
+
+const uploadAudio = multer({
+  storage: audioStorage,
+  limits: {
+    fileSize: MAX_AUDIO_BYTES,
+    files: MAX_AUDIO_PER_CATEGORY,
+  },
+  fileFilter: (req, file, cb) => {
+    const baseMime = String(file.mimetype || '').split(';')[0].trim().toLowerCase();
+    if (!ALLOWED_AUDIO_TYPES[baseMime] && !baseMime.startsWith('audio/')) {
+      return cb(new Error('Only audio files (WEBM, M4A, MP3, WAV, OGG, AAC) are allowed'));
     }
     cb(null, true);
   },
@@ -189,7 +237,7 @@ function requireOwnerOrManager(req, res, next) {
   next();
 }
 
-// Common enquiry SQL selector with joined user names + image counts
+// Common enquiry SQL selector with joined user names + image & audio counts
 const ENQUIRY_SELECT = `
   SELECT e.*,
          staff.name AS assigned_to_name,
@@ -197,7 +245,9 @@ const ENQUIRY_SELECT = `
          staff.preferred_lang AS assigned_to_lang,
          creator.name AS created_by_name,
          (SELECT COUNT(*) FROM enquiry_images img WHERE img.enquiry_id = e.id AND img.category = 'enquiry') AS enquiry_image_count,
-         (SELECT COUNT(*) FROM enquiry_images img WHERE img.enquiry_id = e.id AND img.category = 'completion') AS completion_image_count
+         (SELECT COUNT(*) FROM enquiry_images img WHERE img.enquiry_id = e.id AND img.category = 'completion') AS completion_image_count,
+         (SELECT COUNT(*) FROM enquiry_audio aud WHERE aud.enquiry_id = e.id AND aud.category = 'enquiry') AS enquiry_audio_count,
+         (SELECT COUNT(*) FROM enquiry_audio aud WHERE aud.enquiry_id = e.id AND aud.category = 'completion') AS completion_audio_count
   FROM enquiries e
   LEFT JOIN users staff ON staff.id = e.assigned_to
   LEFT JOIN users creator ON creator.id = e.created_by
@@ -220,6 +270,22 @@ function getEnquiryImages(enquiryId) {
   return rows.map((r) => ({
     ...r,
     url: `/api/images/${r.id}`,
+  }));
+}
+
+function getEnquiryAudio(enquiryId) {
+  const rows = all(
+    `SELECT aud.id, aud.enquiry_id, aud.category, aud.original_name, aud.mime_type,
+            aud.size_bytes, aud.duration_sec, aud.uploaded_by, aud.created_at, u.name AS uploaded_by_name
+     FROM enquiry_audio aud
+     LEFT JOIN users u ON u.id = aud.uploaded_by
+     WHERE aud.enquiry_id = ?
+     ORDER BY aud.id ASC`,
+    [enquiryId]
+  );
+  return rows.map((r) => ({
+    ...r,
+    url: `/api/audio/${r.id}`,
   }));
 }
 
@@ -717,12 +783,15 @@ app.get('/api/enquiries/:id', requireAuth, (req, res) => {
   );
 
   const images = getEnquiryImages(id);
+  const audio = getEnquiryAudio(id);
 
   res.json({
     ...serializeEnquiry(row, req.user, reminder_interval_minutes),
     call_logs: callLogs,
     enquiry_images: images.filter((i) => i.category === 'enquiry'),
     completion_images: images.filter((i) => i.category === 'completion'),
+    enquiry_audio: audio.filter((a) => a.category === 'enquiry'),
+    completion_audio: audio.filter((a) => a.category === 'completion'),
   });
 });
 
@@ -903,8 +972,10 @@ app.delete('/api/enquiries/:id', requireAuth, requireOwner, (req, res) => {
     return res.status(404).json({ error: 'Enquiry not found' });
   }
   const imgs = all('SELECT filename FROM enquiry_images WHERE enquiry_id = ?', [id]);
+  const auds = all('SELECT filename FROM enquiry_audio WHERE enquiry_id = ?', [id]);
   run('DELETE FROM enquiries WHERE id = ?', [id]);
   imgs.forEach((img) => safeUnlinkUpload(img.filename));
+  auds.forEach((aud) => safeUnlinkUpload(aud.filename));
   res.json({ ok: true });
 });
 
@@ -1040,6 +1111,160 @@ app.delete('/api/images/:id', requireAuth, (req, res) => {
 
   run('DELETE FROM enquiry_images WHERE id = ?', [imageId]);
   safeUnlinkUpload(img.filename);
+  res.json({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// Voice Notes / Audio Upload, Streaming Playback & Deletion (Authenticated!)
+// ---------------------------------------------------------------------------
+
+app.post(
+  '/api/enquiries/:id/audio',
+  requireAuth,
+  (req, res, next) => {
+    uploadAudio.array('audio', MAX_AUDIO_PER_CATEGORY)(req, res, (err) => {
+      if (err) {
+        return res.status(400).json({ error: err.message || 'Voice note upload failed' });
+      }
+      next();
+    });
+  },
+  (req, res) => {
+    const enquiryId = parseInt(req.params.id, 10);
+    const category = req.body.category === 'completion' ? 'completion' : 'enquiry';
+    const files = req.files || [];
+
+    if (!files.length) {
+      return res.status(400).json({ error: 'Please record or select at least one audio file' });
+    }
+
+    const cleanupFiles = () => files.forEach((f) => safeUnlinkUpload(f.filename));
+
+    const enquiry = get('SELECT id, assigned_to FROM enquiries WHERE id = ?', [enquiryId]);
+    if (!enquiry) {
+      cleanupFiles();
+      return res.status(404).json({ error: 'Enquiry not found' });
+    }
+
+    const isOwner = req.user.role === 'owner';
+    if (!isOwner) {
+      if (req.user.role === 'manager') {
+        cleanupFiles();
+        return res.status(403).json({ error: 'Managers cannot modify enquiry voice notes' });
+      }
+      if (enquiry.assigned_to !== req.user.id) {
+        cleanupFiles();
+        return res.status(403).json({ error: 'Access denied' });
+      }
+      if (category !== 'completion') {
+        cleanupFiles();
+        return res.status(403).json({ error: 'Only the business owner can add enquiry voice notes' });
+      }
+    }
+
+    const existingCountRow = get(
+      'SELECT COUNT(*) AS cnt FROM enquiry_audio WHERE enquiry_id = ? AND category = ?',
+      [enquiryId, category]
+    );
+    const existingCount = Number((existingCountRow && existingCountRow.cnt) || 0);
+    if (existingCount + files.length > MAX_AUDIO_PER_CATEGORY) {
+      cleanupFiles();
+      return res.status(400).json({
+        error: `Maximum ${MAX_AUDIO_PER_CATEGORY} voice notes allowed per section (currently ${existingCount}).`,
+      });
+    }
+
+    let durations = [];
+    if (req.body.durations) {
+      try {
+        const parsed = JSON.parse(req.body.durations);
+        if (Array.isArray(parsed)) durations = parsed;
+      } catch (_) {}
+    }
+
+    const createdAt = nowIso();
+    const saved = [];
+    files.forEach((file, idx) => {
+      const baseMime = String(file.mimetype || 'audio/webm').split(';')[0].trim().toLowerCase();
+      const storedMime = baseMime === 'video/webm' ? 'audio/webm' : baseMime;
+      const origName = String(file.originalname || `voice-note-${idx + 1}.webm`).slice(0, 140);
+      const rawDur = Number(durations[idx]);
+      const durationSec = Number.isFinite(rawDur) && rawDur > 0 && rawDur < 36000 ? rawDur : null;
+
+      const result = run(
+        `INSERT INTO enquiry_audio (
+           enquiry_id, category, filename, original_name, mime_type, size_bytes, duration_sec, uploaded_by, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [enquiryId, category, file.filename, origName, storedMime, file.size, durationSec, req.user.id, createdAt]
+      );
+      saved.push({
+        id: result.lastInsertRowid,
+        enquiry_id: enquiryId,
+        category,
+        original_name: origName,
+        mime_type: storedMime,
+        size_bytes: file.size,
+        duration_sec: durationSec,
+        uploaded_by: req.user.id,
+        uploaded_by_name: req.user.name,
+        created_at: createdAt,
+        url: `/api/audio/${result.lastInsertRowid}`,
+      });
+    });
+
+    res.status(201).json({ audio: saved });
+  }
+);
+
+app.get('/api/audio/:id', requireAuth, (req, res) => {
+  const audioId = parseInt(req.params.id, 10);
+  const aud = get(
+    `SELECT aud.*, e.assigned_to
+     FROM enquiry_audio aud
+     INNER JOIN enquiries e ON e.id = aud.enquiry_id
+     WHERE aud.id = ?`,
+    [audioId]
+  );
+  if (!aud) {
+    return res.status(404).json({ error: 'Voice note not found' });
+  }
+  if (req.user.role === 'sales' && aud.assigned_to !== req.user.id) {
+    return res.status(403).json({ error: 'Access denied' });
+  }
+
+  const safeName = path.basename(aud.filename);
+  const filePath = path.join(UPLOADS_DIR, safeName);
+  if (!fs.existsSync(filePath)) {
+    return res.status(404).json({ error: 'Voice note file missing' });
+  }
+
+  res.setHeader('Content-Type', aud.mime_type || 'audio/webm');
+  res.setHeader('Accept-Ranges', 'bytes');
+  res.setHeader('Cache-Control', 'private, max-age=86400');
+  res.sendFile(filePath);
+});
+
+app.delete('/api/audio/:id', requireAuth, (req, res) => {
+  const audioId = parseInt(req.params.id, 10);
+  const aud = get(
+    `SELECT aud.*, e.assigned_to
+     FROM enquiry_audio aud
+     INNER JOIN enquiries e ON e.id = aud.enquiry_id
+     WHERE aud.id = ?`,
+    [audioId]
+  );
+  if (!aud) {
+    return res.status(404).json({ error: 'Voice note not found' });
+  }
+  const canDelete =
+    req.user.role === 'owner' ||
+    (aud.uploaded_by === req.user.id && aud.assigned_to === req.user.id && aud.category === 'completion');
+  if (!canDelete) {
+    return res.status(403).json({ error: 'Permission denied' });
+  }
+
+  run('DELETE FROM enquiry_audio WHERE id = ?', [audioId]);
+  safeUnlinkUpload(aud.filename);
   res.json({ ok: true });
 });
 

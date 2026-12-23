@@ -1,10 +1,10 @@
-const CACHE_NAME = 'ksr-crm-v4';
+const CACHE_NAME = 'ksr-crm-v5';
 const APP_SHELL = [
   '/',
   '/index.html',
-  '/styles.css?v=4',
-  '/i18n.js?v=4',
-  '/app.js?v=4',
+  '/styles.css?v=5',
+  '/i18n.js?v=5',
+  '/app.js?v=5',
   '/manifest.json',
   '/icons/icon-180.png',
   '/icons/icon-192.png',
