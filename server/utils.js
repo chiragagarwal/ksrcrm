@@ -72,7 +72,7 @@ function sanitizeUser(row) {
  */
 function serializeEnquiry(row, user, reminderIntervalMinutes = 120) {
   if (!row) return null;
-  const isOwner = user && user.role === 'owner';
+  const canSeePhone = user && (user.role === 'owner' || user.role === 'manager');
 
   const baseIso = row.last_reminder_at || row.assigned_at || row.created_at;
   let nextReminderAt = null;
@@ -108,11 +108,11 @@ function serializeEnquiry(row, user, reminderIntervalMinutes = 120) {
     image_count: Number(row.enquiry_image_count || 0) + Number(row.completion_image_count || 0),
     created_at: row.created_at,
     updated_at: row.updated_at,
-    phone_hidden: !isOwner,
+    phone_hidden: !canSeePhone,
     has_phone: Boolean(row.customer_phone),
   };
 
-  if (isOwner) {
+  if (canSeePhone) {
     serialized.customer_phone = row.customer_phone;
   }
 

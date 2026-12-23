@@ -680,7 +680,7 @@
     if (!state.user) return;
     try {
       const params = new URLSearchParams();
-      if (state.user.role === 'owner') {
+      if (state.user.role === 'owner' || state.user.role === 'manager') {
         if (state.filterStatus !== 'all') params.set('status', state.filterStatus);
         if (state.filterStaff) params.set('assigned_to', state.filterStaff);
       } else {
@@ -696,7 +696,7 @@
         api(`/api/enquiries?${params.toString()}`),
         api('/api/notifications'),
       ];
-      if (state.user.role === 'owner') reqs.push(api('/api/staff'));
+      if (state.user.role === 'owner' || state.user.role === 'manager') reqs.push(api('/api/staff'));
 
       const results = await Promise.all(reqs);
       state.meta = results[0];
@@ -716,7 +716,7 @@
         state.lastKnownNotifId = 0;
       }
 
-      if (state.user.role === 'owner') state.staff = results[3];
+      if (state.user.role === 'owner' || state.user.role === 'manager') state.staff = results[3];
 
       if (!quiet) render();
       else if (state.activeTab !== 'create') render();
@@ -811,7 +811,7 @@
           if (me.user.preferred_lang && !localStorage.getItem('ksr_lang')) {
             setLang(me.user.preferred_lang);
           }
-          state.activeTab = state.user.role === 'owner' ? 'pipeline' : 'leads';
+          state.activeTab = state.user.role === 'sales' ? 'leads' : 'pipeline';
           await syncPushSubscriptionState({ registerIfGranted: true });
           await loadAllData();
           startPolling();
@@ -835,7 +835,7 @@
   async function onAuthenticated(res) {
     state.user = res.user;
     state.settings = res.settings || state.settings;
-    state.activeTab = state.user.role === 'owner' ? 'pipeline' : 'leads';
+    state.activeTab = state.user.role === 'sales' ? 'leads' : 'pipeline';
     // Sync current UI language with account preference on backend
     if (getLang() !== res.user.preferred_lang) {
       api('/api/auth/language', { method: 'PATCH', body: { lang: getLang() } }).catch(() => {});
@@ -1004,6 +1004,8 @@
     try {
       const enquiry = await api(`/api/enquiries/${id}`);
       const isOwner = state.user.role === 'owner';
+      const isManager = state.user.role === 'manager';
+      const canManagePipeline = isOwner || isManager;
       const isOverdue = enquiry.status === 'pending' && enquiry.reminder_count > 0;
       const statusClass = isOverdue ? 'overdue' : enquiry.status;
       const statusLabel = isOverdue
@@ -1014,9 +1016,9 @@
         ? t('status_contacted')
         : t('status_completed');
 
-      const staffOptions = isOwner
+      const staffOptions = canManagePipeline
         ? state.staff
-            .filter((s) => s.is_active || s.id === enquiry.assigned_to)
+            .filter((s) => s.role === 'sales' && (s.is_active || s.id === enquiry.assigned_to))
             .map(
               (s) =>
                 `<option value="${s.id}" ${s.id === enquiry.assigned_to ? 'selected' : ''}>${esc(s.name)}${s.is_active ? '' : ` (${t('inactive')})`}</option>`
@@ -1069,7 +1071,7 @@
         </div>
 
         ${
-          isOwner
+          canManagePipeline
             ? `<div class="detail-block">
                 <div class="detail-label">${esc(t('phone_owner_label'))}</div>
                 <div class="detail-phone-row">
@@ -1113,7 +1115,7 @@
                 <div style="display:flex;align-items:center;justify-content:space-between;margin-top:10px;">
                   <div class="detail-label" style="color:var(--emerald-700);margin:0;">${esc(t('completion_photos'))} (${completionImgs.length})</div>
                   ${
-                    completionImgs.length < 10
+                    !isManager && completionImgs.length < 10
                       ? `<label class="link-btn" for="detail-add-comp-img" style="color:var(--emerald-700);cursor:pointer;">+ ${esc(t('add_photos'))}</label>
                          <input id="detail-add-comp-img" type="file" accept="image/*" multiple class="sr-only" />`
                       : ''
@@ -1125,7 +1127,7 @@
         }
 
         ${
-          isOwner
+          canManagePipeline
             ? `<div class="detail-block">
                 <div class="detail-label">${esc(t('assigned_member_label'))}</div>
                 <div style="display:flex;gap:8px;margin-top:6px;">
@@ -1151,13 +1153,13 @@
 
         <div class="button-stack" style="margin-top:14px;">
           ${
-            !isOwner && enquiry.status !== 'completed'
+            !canManagePipeline && enquiry.status !== 'completed'
               ? `<button class="btn btn-call btn-block" id="detail-call-btn">${ICONS.phone} ${esc(enquiry.call_count > 0 ? t('call_customer_again') : t('call_now'))}</button>
                  <button class="btn btn-primary btn-block" id="detail-complete-btn">${ICONS.checkCircle} ${esc(t('mark_call_completed'))}</button>`
               : ''
           }
           ${
-            isOwner && enquiry.status !== 'completed' && enquiry.assigned_to
+            canManagePipeline && enquiry.status !== 'completed' && enquiry.assigned_to
               ? `<button class="btn btn-amber btn-block" id="detail-remind-btn">${ICONS.bellRing} ${esc(t('send_reminder_nudge'))}</button>`
               : ''
           }
@@ -1378,6 +1380,7 @@
   }
 
   function openAddStaffSheet() {
+    const isOwner = state.user.role === 'owner';
     openSheet(`
       <div class="sheet-handle"></div>
       <div class="sheet-header">
@@ -1394,6 +1397,17 @@
           <label>${esc(t('mobile_number_req'))}</label>
           <input name="phone" type="tel" inputmode="tel" required />
         </div>
+        ${
+          isOwner
+            ? `<div class="field">
+                <label>${esc(t('role_label'))}</label>
+                <select name="role">
+                  <option value="sales">${esc(t('sales_staff'))}</option>
+                  <option value="manager">${esc(t('manager'))}</option>
+                </select>
+              </div>`
+            : ''
+        }
         <div class="field">
           <label>${esc(t('initial_pin_label'))}</label>
           <input name="password" type="text" required minlength="4" />
@@ -1409,8 +1423,9 @@
       const name = fd.get('name');
       const phone = fd.get('phone');
       const password = fd.get('password');
+      const role = isOwner ? String(fd.get('role') || 'sales') : 'sales';
       try {
-        await api('/api/staff', { method: 'POST', body: { name, phone, password } });
+        await api('/api/staff', { method: 'POST', body: { name, phone, password, role } });
         await loadAllData();
         showShareCredentialsSheet({ name, phone, password });
       } catch (err) {
@@ -1461,6 +1476,7 @@
   }
 
   function openEditStaffSheet(member) {
+    const isOwner = state.user.role === 'owner';
     openSheet(`
       <div class="sheet-handle"></div>
       <div class="sheet-header">
@@ -1477,15 +1493,31 @@
           <label>${esc(t('mobile_number'))}</label>
           <input name="phone" type="tel" value="${esc(member.phone)}" required />
         </div>
+        ${
+          isOwner
+            ? `<div class="field">
+                <label>${esc(t('role_label'))}</label>
+                <select name="role">
+                  <option value="sales" ${member.role === 'sales' ? 'selected' : ''}>${esc(t('sales_staff'))}</option>
+                  <option value="manager" ${member.role === 'manager' ? 'selected' : ''}>${esc(t('manager'))}</option>
+                </select>
+              </div>`
+            : ''
+        }
         <div class="field">
           <label>${esc(t('reset_pin_optional'))}</label>
           <input name="password" type="text" />
         </div>
         <div class="button-stack">
           <button type="submit" class="btn btn-primary btn-block">${esc(t('save_changes'))}</button>
-          <button type="button" class="btn ${member.is_active ? 'btn-danger-soft' : 'btn-emerald'} btn-block" id="toggle-staff-active">
-            ${esc(member.is_active ? t('deactivate') : t('reactivate'))}
-          </button>
+          <div class="button-row">
+            <button type="button" class="btn ${member.is_active ? 'btn-secondary' : 'btn-emerald'}" id="toggle-staff-active">
+              ${esc(member.is_active ? t('deactivate') : t('reactivate'))}
+            </button>
+            <button type="button" class="btn btn-danger-soft" id="delete-staff-btn">
+              ${esc(t('delete_member'))}
+            </button>
+          </div>
         </div>
       </form>
     `);
@@ -1495,6 +1527,7 @@
       const fd = new FormData(e.target);
       const errBox = sheetRoot.querySelector('#edit-staff-error');
       const body = { name: fd.get('name'), phone: fd.get('phone') };
+      if (isOwner) body.role = fd.get('role');
       const pw = String(fd.get('password') || '').trim();
       if (pw) body.password = pw;
       try {
@@ -1520,17 +1553,30 @@
         showToast(err.message, 'error');
       }
     });
+
+    sheetRoot.querySelector('#delete-staff-btn').addEventListener('click', async () => {
+      if (!window.confirm(t('delete_member_confirm'))) return;
+      try {
+        await api(`/api/staff/${member.id}`, { method: 'DELETE' });
+        showToast(t('synced'), 'success');
+        closeSheet();
+        await loadAllData();
+      } catch (err) {
+        showToast(err.message, 'error');
+      }
+    });
   }
 
   function openSettingsSheet() {
     const isOwner = state.user.role === 'owner';
     const plat = getPlatform();
+    const roleLabel = isOwner ? t('business_owner') : state.user.role === 'manager' ? t('manager') : t('sales_staff');
     openSheet(`
       <div class="sheet-handle"></div>
       <div class="sheet-header">
         <div>
           <h3 class="sheet-title">${esc(t('settings_title'))}</h3>
-          <div style="font-size:13px;color:var(--slate-500);">${esc(state.user.name)} • ${esc(isOwner ? t('business_owner') : t('sales_staff'))}</div>
+          <div style="font-size:13px;color:var(--slate-500);">${esc(state.user.name)} • ${esc(roleLabel)}</div>
         </div>
         <button class="sheet-close" data-close-sheet>${ICONS.close}</button>
       </div>
@@ -1728,6 +1774,8 @@
 
     document.title = state.settings.business_name || 'KSR CRM';
     const isOwner = state.user.role === 'owner';
+    const isManager = state.user.role === 'manager';
+    const roleLabel = isOwner ? t('owner') : isManager ? t('manager') : t('sales');
     const plat = getPlatform();
 
     const headerHtml = `
@@ -1738,7 +1786,7 @@
             <h1 class="header-title">${esc(state.settings.business_name || 'KSR CRM')}</h1>
             <div class="header-role">
               <span class="role-dot"></span>
-              <span>${esc(state.user.name)} • ${esc(isOwner ? t('owner') : t('sales'))}</span>
+              <span>${esc(state.user.name)} • ${esc(roleLabel)}</span>
             </div>
           </div>
         </div>
@@ -1780,13 +1828,21 @@
       else if (state.activeTab === 'team') bodyHtml += renderTeamTab();
       else if (state.activeTab === 'alerts') bodyHtml += renderAlertsTab();
       else bodyHtml += renderOwnerPipelineTab();
+    } else if (isManager) {
+      if (state.activeTab === 'team') bodyHtml += renderTeamTab();
+      else if (state.activeTab === 'alerts') bodyHtml += renderAlertsTab();
+      else bodyHtml += renderOwnerPipelineTab();
     } else {
       if (state.activeTab === 'completed') bodyHtml += renderSalesLeadsTab(true);
       else if (state.activeTab === 'alerts') bodyHtml += renderAlertsTab();
       else bodyHtml += renderSalesLeadsTab(false);
     }
 
-    const navHtml = isOwner ? renderOwnerBottomNav() : renderSalesBottomNav();
+    const navHtml = isOwner
+      ? renderOwnerBottomNav()
+      : isManager
+      ? renderManagerBottomNav()
+      : renderSalesBottomNav();
     appEl.innerHTML = `${headerHtml}<main class="main-content">${bodyHtml}</main>${navHtml}`;
     bindAppEvents();
   }
@@ -1926,8 +1982,10 @@
   }
 
   function renderOwnerPipelineTab() {
+    const isOwner = state.user.role === 'owner';
     const c = state.meta.counts;
     const staffOpts = state.staff
+      .filter((s) => s.role === 'sales')
       .map(
         (s) =>
           `<option value="${s.id}" ${state.filterStaff === String(s.id) ? 'selected' : ''}>${esc(s.name)}</option>`
@@ -1941,7 +1999,7 @@
              <div class="empty-icon">${ICONS.inbox}</div>
              <h3>${esc(t('no_enquiries_title'))}</h3>
              <p>${esc(state.searchQuery || state.filterStatus !== 'all' || state.filterStaff ? t('no_enquiries_filter') : t('no_enquiries_owner'))}</p>
-             <button class="btn btn-emerald btn-sm" data-goto-tab="create">${ICONS.plus} ${esc(t('create_enquiry_btn'))}</button>
+             ${isOwner ? `<button class="btn btn-emerald btn-sm" data-goto-tab="create">${ICONS.plus} ${esc(t('create_enquiry_btn'))}</button>` : ''}
            </div>`;
 
     return `
@@ -2129,7 +2187,7 @@
   }
 
   function renderCreateEnquiryTab() {
-    const activeStaff = state.staff.filter((s) => s.is_active);
+    const activeStaff = state.staff.filter((s) => s.is_active && s.role === 'sales');
     const productOptions = (state.meta.products || [])
       .map((p) => `<option value="${esc(p)}"></option>`)
       .join('');
@@ -2182,6 +2240,7 @@
   }
 
   function renderTeamTab() {
+    const isOwner = state.user.role === 'owner';
     const cards =
       state.staff.length > 0
         ? `<div class="card-list">
@@ -2191,28 +2250,36 @@
               <div class="staff-card ${m.is_active ? '' : 'inactive'}">
                 <div class="staff-top">
                   <div class="staff-identity">
-                    <div class="avatar ${m.is_active ? '' : 'inactive'}">${esc(m.name.charAt(0).toUpperCase())}</div>
+                    <div class="avatar ${m.is_active ? '' : 'inactive'}" style="${m.role === 'manager' ? 'background:var(--blue-700);' : ''}">${esc(m.name.charAt(0).toUpperCase())}</div>
                     <div>
-                      <div class="staff-name">${esc(m.name)} ${m.is_active ? '' : `<span class="status-pill pending" style="margin-left:4px;">${esc(t('inactive'))}</span>`}</div>
+                      <div class="staff-name">
+                        ${esc(m.name)}
+                        <span class="status-pill ${m.role === 'manager' ? 'contacted' : 'completed'}" style="margin-left:4px;">${esc(m.role === 'manager' ? t('manager') : t('sales'))}</span>
+                        ${m.is_active ? '' : `<span class="status-pill pending" style="margin-left:4px;">${esc(t('inactive'))}</span>`}
+                      </div>
                       <div class="staff-phone">${esc(m.phone)}</div>
                     </div>
                   </div>
                   <button class="btn btn-secondary btn-sm" data-manage-staff="${m.id}">${esc(t('manage'))}</button>
                 </div>
-                <div class="staff-stats">
-                  <div>
-                    <div class="staff-stat-num" style="color:var(--amber-600);">${m.stats.pending}</div>
-                    <div class="staff-stat-label">${esc(t('kpi_pending'))}</div>
-                  </div>
-                  <div>
-                    <div class="staff-stat-num" style="color:var(--blue-600);">${m.stats.contacted}</div>
-                    <div class="staff-stat-label">${esc(t('kpi_called'))}</div>
-                  </div>
-                  <div>
-                    <div class="staff-stat-num" style="color:var(--emerald-600);">${m.stats.completed}</div>
-                    <div class="staff-stat-label">${esc(t('kpi_completed'))}</div>
-                  </div>
-                </div>
+                ${
+                  m.role === 'sales'
+                    ? `<div class="staff-stats">
+                        <div>
+                          <div class="staff-stat-num" style="color:var(--amber-600);">${m.stats.pending}</div>
+                          <div class="staff-stat-label">${esc(t('kpi_pending'))}</div>
+                        </div>
+                        <div>
+                          <div class="staff-stat-num" style="color:var(--blue-600);">${m.stats.contacted}</div>
+                          <div class="staff-stat-label">${esc(t('kpi_called'))}</div>
+                        </div>
+                        <div>
+                          <div class="staff-stat-num" style="color:var(--emerald-600);">${m.stats.completed}</div>
+                          <div class="staff-stat-label">${esc(t('kpi_completed'))}</div>
+                        </div>
+                      </div>`
+                    : ''
+                }
               </div>`
               )
               .join('')}
@@ -2227,7 +2294,7 @@
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
         <div>
           <h2 class="section-title">${esc(t('sales_team'))}</h2>
-          <p class="section-sub" style="margin-bottom:0;">${state.staff.filter((s) => s.is_active).length} ${esc(t('active_members'))}</p>
+          <p class="section-sub" style="margin-bottom:0;">${esc(isOwner ? t('owner_team_sub') : t('manager_team_sub'))}</p>
         </div>
         <button class="btn btn-emerald btn-sm" id="add-staff-btn">${ICONS.plus} ${esc(t('add_member'))}</button>
       </div>
@@ -2295,6 +2362,28 @@
         <button class="nav-item nav-create ${state.activeTab === 'create' ? 'active' : ''}" data-tab="create">
           <div class="nav-icon-wrap">${ICONS.plus}</div>
           <span>${esc(t('nav_new'))}</span>
+        </button>
+        <button class="nav-item ${state.activeTab === 'team' ? 'active' : ''}" data-tab="team">
+          <div class="nav-icon-wrap">${ICONS.users}</div>
+          <span>${esc(t('nav_team'))}</span>
+        </button>
+        <button class="nav-item ${state.activeTab === 'alerts' ? 'active' : ''}" data-tab="alerts">
+          <div class="nav-icon-wrap">${ICONS.bell}${badge}</div>
+          <span>${esc(t('nav_alerts'))}</span>
+        </button>
+      </nav>
+    `;
+  }
+
+  function renderManagerBottomNav() {
+    const badge = state.unreadCount > 0
+      ? `<span class="badge-dot" data-alerts-badge>${state.unreadCount > 99 ? '99+' : state.unreadCount}</span>`
+      : `<span class="badge-dot hidden" data-alerts-badge>0</span>`;
+    return `
+      <nav class="bottom-nav" aria-label="Main navigation">
+        <button class="nav-item ${state.activeTab === 'pipeline' ? 'active' : ''}" data-tab="pipeline">
+          <div class="nav-icon-wrap">${ICONS.pipeline}</div>
+          <span>${esc(t('nav_pipeline'))}</span>
         </button>
         <button class="nav-item ${state.activeTab === 'team' ? 'active' : ''}" data-tab="team">
           <div class="nav-icon-wrap">${ICONS.users}</div>

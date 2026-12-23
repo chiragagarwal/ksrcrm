@@ -182,6 +182,13 @@ function requireOwner(req, res, next) {
   next();
 }
 
+function requireOwnerOrManager(req, res, next) {
+  if (!req.user || (req.user.role !== 'owner' && req.user.role !== 'manager')) {
+    return res.status(403).json({ error: 'Owner or manager access required' });
+  }
+  next();
+}
+
 // Common enquiry SQL selector with joined user names + image counts
 const ENQUIRY_SELECT = `
   SELECT e.*,
@@ -416,10 +423,12 @@ app.post('/api/settings/load-sample', requireAuth, requireOwner, (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
-// Staff Management (Owner)
+// Staff & Manager Management (Owner manages all; Manager manages sales only)
 // ---------------------------------------------------------------------------
 
-app.get('/api/staff', requireAuth, requireOwner, (req, res) => {
+app.get('/api/staff', requireAuth, requireOwnerOrManager, (req, res) => {
+  const isOwner = req.user.role === 'owner';
+  const roleFilter = isOwner ? "u.role IN ('sales', 'manager')" : "u.role = 'sales'";
   const rows = all(
     `SELECT u.id, u.name, u.phone, u.role, u.preferred_lang, u.is_active, u.created_at,
             COUNT(e.id) AS total_assigned,
@@ -428,9 +437,12 @@ app.get('/api/staff', requireAuth, requireOwner, (req, res) => {
             SUM(CASE WHEN e.status = 'completed' THEN 1 ELSE 0 END) AS completed_count
      FROM users u
      LEFT JOIN enquiries e ON e.assigned_to = u.id
-     WHERE u.role = 'sales'
+     WHERE ${roleFilter}
      GROUP BY u.id
-     ORDER BY u.is_active DESC, u.name ASC`
+     ORDER BY
+       CASE u.role WHEN 'manager' THEN 0 ELSE 1 END ASC,
+       u.is_active DESC,
+       u.name ASC`
   );
 
   res.json(
@@ -446,13 +458,20 @@ app.get('/api/staff', requireAuth, requireOwner, (req, res) => {
   );
 });
 
-app.post('/api/staff', requireAuth, requireOwner, (req, res) => {
+app.post('/api/staff', requireAuth, requireOwnerOrManager, (req, res) => {
   const name = String(req.body.name || '').trim();
   const phone = normalizePhone(req.body.phone || '');
   const password = String(req.body.password || '').trim();
+  const requestedRole = String(req.body.role || 'sales').trim().toLowerCase();
 
+  if (requestedRole !== 'sales' && requestedRole !== 'manager') {
+    return res.status(400).json({ error: 'Role must be either sales or manager' });
+  }
+  if (req.user.role !== 'owner' && requestedRole !== 'sales') {
+    return res.status(403).json({ error: 'Only the business owner can add managers' });
+  }
   if (!name || name.length < 2) {
-    return res.status(400).json({ error: 'Staff name is required' });
+    return res.status(400).json({ error: 'Member name is required' });
   }
   if (!isValidPhone(phone)) {
     return res.status(400).json({ error: 'Valid mobile number is required' });
@@ -469,8 +488,8 @@ app.post('/api/staff', requireAuth, requireOwner, (req, res) => {
   const createdAt = nowIso();
   const result = run(
     `INSERT INTO users (name, phone, role, password_hash, preferred_lang, is_active, created_at)
-     VALUES (?, ?, 'sales', ?, 'en', 1, ?)`,
-    [name, phone, bcrypt.hashSync(password, 10), createdAt]
+     VALUES (?, ?, ?, ?, 'en', 1, ?)`,
+    [name, phone, requestedRole, bcrypt.hashSync(password, 10), createdAt]
   );
 
   const created = get(
@@ -483,15 +502,32 @@ app.post('/api/staff', requireAuth, requireOwner, (req, res) => {
   });
 });
 
-app.patch('/api/staff/:id', requireAuth, requireOwner, (req, res) => {
+app.patch('/api/staff/:id', requireAuth, requireOwnerOrManager, (req, res) => {
   const staffId = parseInt(req.params.id, 10);
-  const existing = get("SELECT * FROM users WHERE id = ? AND role = 'sales'", [staffId]);
-  if (!existing) {
-    return res.status(404).json({ error: 'Sales member not found' });
+  const existing = get('SELECT * FROM users WHERE id = ?', [staffId]);
+  if (!existing || existing.role === 'owner') {
+    return res.status(404).json({ error: 'Team member not found' });
+  }
+
+  // Managers can ONLY modify sales members, never other managers or owner
+  if (req.user.role !== 'owner' && existing.role !== 'sales') {
+    return res.status(403).json({ error: 'Managers can only manage sales members' });
   }
 
   const updates = [];
   const params = [];
+
+  if (req.body.role !== undefined) {
+    const nextRole = String(req.body.role).trim().toLowerCase();
+    if (nextRole !== 'sales' && nextRole !== 'manager') {
+      return res.status(400).json({ error: 'Role must be either sales or manager' });
+    }
+    if (req.user.role !== 'owner' && nextRole !== 'sales') {
+      return res.status(403).json({ error: 'Only the business owner can assign the manager role' });
+    }
+    updates.push('role = ?');
+    params.push(nextRole);
+  }
 
   if (typeof req.body.name === 'string') {
     const clean = req.body.name.trim();
@@ -541,16 +577,39 @@ app.patch('/api/staff/:id', requireAuth, requireOwner, (req, res) => {
   res.json(sanitizeUser(updated));
 });
 
+app.delete('/api/staff/:id', requireAuth, requireOwnerOrManager, (req, res) => {
+  const staffId = parseInt(req.params.id, 10);
+  const existing = get('SELECT id, role, name FROM users WHERE id = ?', [staffId]);
+  if (!existing || existing.role === 'owner') {
+    return res.status(404).json({ error: 'Team member not found' });
+  }
+  if (req.user.role !== 'owner' && existing.role !== 'sales') {
+    return res.status(403).json({ error: 'Managers can only delete sales members' });
+  }
+
+  // Safely detach any enquiries created by or assigned to this user before deleting
+  const ownerRow = get("SELECT id FROM users WHERE role = 'owner' ORDER BY id ASC LIMIT 1");
+  if (ownerRow) {
+    run('UPDATE enquiries SET created_by = ? WHERE created_by = ?', [ownerRow.id, staffId]);
+  }
+  run(
+    'UPDATE enquiries SET assigned_to = NULL, assigned_at = NULL, last_reminder_at = NULL, reminder_count = 0 WHERE assigned_to = ?',
+    [staffId]
+  );
+  run('DELETE FROM users WHERE id = ?', [staffId]);
+  res.json({ ok: true });
+});
+
 // ---------------------------------------------------------------------------
 // Enquiries Pipeline
 // ---------------------------------------------------------------------------
 
 app.get('/api/enquiries/meta', requireAuth, (req, res) => {
   const { reminder_interval_minutes } = getPublicSettings();
-  const isOwner = req.user.role === 'owner';
+  const isPrivileged = req.user.role === 'owner' || req.user.role === 'manager';
 
-  const where = isOwner ? '' : 'WHERE assigned_to = ?';
-  const params = isOwner ? [] : [req.user.id];
+  const where = isPrivileged ? '' : 'WHERE assigned_to = ?';
+  const params = isPrivileged ? [] : [req.user.id];
 
   const counts = get(
     `SELECT
@@ -584,12 +643,12 @@ app.get('/api/enquiries/meta', requireAuth, (req, res) => {
 
 app.get('/api/enquiries', requireAuth, (req, res) => {
   const { reminder_interval_minutes } = getPublicSettings();
-  const isOwner = req.user.role === 'owner';
+  const isPrivileged = req.user.role === 'owner' || req.user.role === 'manager';
 
   const conditions = [];
   const params = [];
 
-  if (!isOwner) {
+  if (!isPrivileged) {
     conditions.push('e.assigned_to = ?');
     params.push(req.user.id);
   } else if (req.query.assigned_to) {
@@ -610,7 +669,7 @@ app.get('/api/enquiries', requireAuth, (req, res) => {
 
   if (req.query.search && String(req.query.search).trim()) {
     const q = `%${String(req.query.search).trim().toLowerCase()}%`;
-    if (isOwner) {
+    if (isPrivileged) {
       conditions.push(
         '(LOWER(e.customer_name) LIKE ? OR LOWER(e.product_name) LIKE ? OR LOWER(e.description) LIKE ? OR e.customer_phone LIKE ?)'
       );
@@ -643,7 +702,7 @@ app.get('/api/enquiries/:id', requireAuth, (req, res) => {
   if (!row) {
     return res.status(404).json({ error: 'Enquiry not found' });
   }
-  if (req.user.role !== 'owner' && row.assigned_to !== req.user.id) {
+  if (req.user.role === 'sales' && row.assigned_to !== req.user.id) {
     return res.status(403).json({ error: 'Access denied' });
   }
 
@@ -739,11 +798,23 @@ app.post('/api/enquiries', requireAuth, requireOwner, async (req, res) => {
   res.status(201).json(serializeEnquiry(created, req.user, reminder_interval_minutes));
 });
 
-app.patch('/api/enquiries/:id', requireAuth, requireOwner, async (req, res) => {
+app.patch('/api/enquiries/:id', requireAuth, requireOwnerOrManager, async (req, res) => {
   const id = parseInt(req.params.id, 10);
   const existing = get('SELECT * FROM enquiries WHERE id = ?', [id]);
   if (!existing) {
     return res.status(404).json({ error: 'Enquiry not found' });
+  }
+
+  const isOwner = req.user.role === 'owner';
+
+  // Managers may ONLY assign/reassign enquiries — never modify enquiry details
+  if (!isOwner) {
+    const forbiddenFields = ['customer_name', 'customer_phone', 'product_name', 'description'];
+    if (forbiddenFields.some((f) => req.body[f] !== undefined)) {
+      return res.status(403).json({
+        error: 'Managers can assign or reassign enquiries, but cannot modify enquiry details',
+      });
+    }
   }
 
   const updates = [];
@@ -751,25 +822,25 @@ app.patch('/api/enquiries/:id', requireAuth, requireOwner, async (req, res) => {
   const updatedAt = nowIso();
   let newlyAssignedStaff = null;
 
-  if (typeof req.body.customer_name === 'string') {
+  if (isOwner && typeof req.body.customer_name === 'string') {
     const val = req.body.customer_name.trim();
     if (!val) return res.status(400).json({ error: 'Customer name cannot be empty' });
     updates.push('customer_name = ?');
     params.push(val);
   }
-  if (typeof req.body.customer_phone === 'string') {
+  if (isOwner && typeof req.body.customer_phone === 'string') {
     const norm = normalizePhone(req.body.customer_phone);
     if (!isValidPhone(norm)) return res.status(400).json({ error: 'Valid phone number required' });
     updates.push('customer_phone = ?');
     params.push(norm);
   }
-  if (typeof req.body.product_name === 'string') {
+  if (isOwner && typeof req.body.product_name === 'string') {
     const val = req.body.product_name.trim();
     if (!val) return res.status(400).json({ error: 'Product name cannot be empty' });
     updates.push('product_name = ?');
     params.push(val);
   }
-  if (typeof req.body.description === 'string') {
+  if (isOwner && typeof req.body.description === 'string') {
     updates.push('description = ?');
     params.push(req.body.description.trim());
   }
@@ -933,7 +1004,7 @@ app.get('/api/images/:id', requireAuth, (req, res) => {
   if (!img) {
     return res.status(404).json({ error: 'Image not found' });
   }
-  if (req.user.role !== 'owner' && img.assigned_to !== req.user.id) {
+  if (req.user.role === 'sales' && img.assigned_to !== req.user.id) {
     return res.status(403).json({ error: 'Access denied' });
   }
 
@@ -1129,8 +1200,8 @@ app.post('/api/enquiries/:id/complete', requireAuth, async (req, res) => {
   res.json(serializeEnquiry(updated, req.user, reminder_interval_minutes));
 });
 
-// Manual reminder nudge (Owner)
-app.post('/api/enquiries/:id/remind', requireAuth, requireOwner, async (req, res) => {
+// Manual reminder nudge (Owner & Manager)
+app.post('/api/enquiries/:id/remind', requireAuth, requireOwnerOrManager, async (req, res) => {
   const id = parseInt(req.params.id, 10);
   const enquiry = getEnquiryById(id);
   if (!enquiry) {

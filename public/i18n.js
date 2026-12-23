@@ -5,8 +5,14 @@ window.KSR_I18N = (() => {
       // Brand / Roles
       owner: 'Owner',
       business_owner: 'Business Owner',
+      manager: 'Manager',
       sales: 'Sales',
       sales_staff: 'Sales Staff',
+      role_label: 'Role',
+      delete_member: 'Delete Member',
+      delete_member_confirm: 'Permanently delete this team member? Any assigned enquiries will become Unassigned.',
+      manager_team_sub: 'Manage sales staff members (managers & owner are restricted).',
+      owner_team_sub: 'Manage managers and sales staff members.',
       loading: 'Loading KSR CRM…',
 
       // Auth / Setup / 2FA / Forgot PIN
@@ -113,7 +119,7 @@ window.KSR_I18N = (() => {
       no_completed_sub: 'Calls you finish with notes will appear here.',
       all_caught_up: 'All caught up!',
       all_caught_up_sub: 'You have no pending customer enquiries assigned right now.',
-      phone_owner_label: 'Customer Phone (Owner Only)',
+      phone_owner_label: 'Customer Phone (Owner / Manager)',
       copy: 'Copy',
       call: 'Call',
       enquiry_desc_label: 'Enquiry Description',
@@ -241,8 +247,14 @@ window.KSR_I18N = (() => {
       // Brand / Roles
       owner: 'मालिक',
       business_owner: 'व्यवसाय मालिक',
+      manager: 'मैनेजर',
       sales: 'सेल्स',
       sales_staff: 'सेल्स स्टाफ',
+      role_label: 'भूमिका (Role)',
+      delete_member: 'सदस्य हटाएं',
+      delete_member_confirm: 'क्या इस सदस्य को स्थायी रूप से हटाना है? उन्हें सौंपी गई इन्क्वायरी "असाइन नहीं" हो जाएंगी।',
+      manager_team_sub: 'सेल्स स्टाफ प्रबंधित करें (मैनेजर और मालिक सीमित हैं)।',
+      owner_team_sub: 'मैनेजर और सेल्स स्टाफ प्रबंधित करें।',
       loading: 'KSR CRM लोड हो रहा है…',
 
       // Auth / Setup / 2FA / Forgot PIN
@@ -349,7 +361,7 @@ window.KSR_I18N = (() => {
       no_completed_sub: 'नोट्स के साथ पूरी की गई कॉल्स यहाँ दिखेंगी।',
       all_caught_up: 'सब पूरा है!',
       all_caught_up_sub: 'अभी आपके पास कोई लंबित इन्क्वायरी नहीं है।',
-      phone_owner_label: 'ग्राहक फ़ोन (केवल मालिक)',
+      phone_owner_label: 'ग्राहक फ़ोन (मालिक / मैनेजर)',
       copy: 'कॉपी',
       call: 'कॉल',
       enquiry_desc_label: 'इन्क्वायरी विवरण',

@@ -52,7 +52,7 @@ async function initDb() {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
       phone TEXT UNIQUE NOT NULL,
-      role TEXT NOT NULL CHECK (role IN ('owner', 'sales')),
+      role TEXT NOT NULL CHECK (role IN ('owner', 'manager', 'sales')),
       password_hash TEXT NOT NULL,
       preferred_lang TEXT NOT NULL DEFAULT 'en',
       is_active INTEGER NOT NULL DEFAULT 1,
@@ -142,6 +142,40 @@ async function initDb() {
   const userCols = all('PRAGMA table_info(users)');
   if (!userCols.some((c) => c.name === 'preferred_lang')) {
     db.run("ALTER TABLE users ADD COLUMN preferred_lang TEXT NOT NULL DEFAULT 'en';");
+  }
+
+  // Safe migration for existing databases whose CHECK constraint only allowed ('owner', 'sales')
+  const usersTableMeta = get("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'");
+  if (usersTableMeta && usersTableMeta.sql && !usersTableMeta.sql.includes("'manager'")) {
+    db.run('PRAGMA foreign_keys = OFF;');
+    db.run('BEGIN TRANSACTION;');
+    try {
+      db.run(`
+        CREATE TABLE users_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          name TEXT NOT NULL,
+          phone TEXT UNIQUE NOT NULL,
+          role TEXT NOT NULL CHECK (role IN ('owner', 'manager', 'sales')),
+          password_hash TEXT NOT NULL,
+          preferred_lang TEXT NOT NULL DEFAULT 'en',
+          is_active INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL
+        );
+      `);
+      db.run(`
+        INSERT INTO users_new (id, name, phone, role, password_hash, preferred_lang, is_active, created_at)
+        SELECT id, name, phone, role, password_hash, COALESCE(preferred_lang, 'en'), is_active, created_at
+        FROM users;
+      `);
+      db.run('DROP TABLE users;');
+      db.run('ALTER TABLE users_new RENAME TO users;');
+      db.run('COMMIT;');
+    } catch (err) {
+      db.run('ROLLBACK;');
+      throw err;
+    } finally {
+      db.run('PRAGMA foreign_keys = ON;');
+    }
   }
 
   // Initialize default settings if absent
