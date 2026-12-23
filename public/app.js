@@ -1,7 +1,25 @@
-/* KSR CRM — Installable Mobile-First Sales Enquiry Pipeline PWA */
+/* KSR CRM — Installable Android & iPhone PWA (2FA SMS OTP, Push, Multi-Image, Hindi/English) */
 
 (() => {
   'use strict';
+
+  const { t, getLang, setLang } = window.KSR_I18N;
+
+  // Platform detection (Android + iPhone/iPad including iPadOS desktop UA)
+  function getPlatform() {
+    const ua = navigator.userAgent || '';
+    const isIOS =
+      /iPad|iPhone|iPod/.test(ua) ||
+      (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const isAndroid = /Android/i.test(ua);
+    const isIOSSafari =
+      isIOS && /Safari/i.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS|WhatsApp|FBAN|FBAV|Instagram/i.test(ua);
+    const isStandalone =
+      window.matchMedia('(display-mode: standalone)').matches ||
+      window.navigator.standalone === true;
+    const isSecure = window.isSecureContext === true;
+    return { isIOS, isAndroid, isIOSSafari, isStandalone, isSecure };
+  }
 
   // ---------------------------------------------------------------------------
   // State
@@ -10,14 +28,16 @@
     boot: null,
     user: null,
     settings: { business_name: 'KSR CRM', reminder_interval_minutes: 120 },
+    smsStatus: { provider: 'console', live: false, dev_preview: true },
     vapidPublicKey: null,
     pushSubscribed: false,
     pushPermission: typeof Notification !== 'undefined' ? Notification.permission : 'unsupported',
     installPrompt: null,
-    isStandalone:
-      window.matchMedia('(display-mode: standalone)').matches ||
-      window.navigator.standalone === true,
-    activeTab: null, // Owner: pipeline | create | team | alerts; Sales: leads | completed | alerts
+    authView: 'login', // setup | login | 2fa | forgot_request | forgot_reset
+    authChallenge: null, // { challenge_token, masked_phone, dev_otp, phone, resend_in }
+    resendCountdown: 0,
+    resendTimer: null,
+    activeTab: null,
     filterStatus: 'all',
     filterStaff: '',
     searchQuery: '',
@@ -33,16 +53,19 @@
     pollTimer: null,
     pendingDeepLinkId: null,
     lastKnownNotifId: null,
+    createDraftFiles: [], // queued File[] for Create Enquiry form
+    lightbox: null, // { images, index, enquiryId, canDeleteFn }
   };
 
   const appEl = document.getElementById('app');
   const sheetRoot = document.getElementById('sheet-root');
+  const lightboxRoot = document.getElementById('lightbox-root');
   const toastRoot = document.getElementById('toast-root');
 
-  // Crisp Lucide-style SVG icons
   const ICONS = {
     phone: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>`,
     lock: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`,
+    shield: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
     check: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
     checkCircle: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>`,
     plus: `<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`,
@@ -62,6 +85,9 @@
     alert: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>`,
     inbox: `<svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 16 12 14 15 10 15 8 12 2 12"/><path d="M5.45 5.11L2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>`,
     copy: `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`,
+    camera: `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>`,
+    image: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>`,
+    trash: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>`,
   };
 
   // ---------------------------------------------------------------------------
@@ -85,25 +111,25 @@
       el.style.opacity = '0';
       el.style.transition = 'opacity 0.25s ease';
       setTimeout(() => el.remove(), 260);
-    }, 3200);
+    }, 3400);
   }
 
   function timeAgo(iso) {
     if (!iso) return '';
     const diffSec = Math.max(0, Math.floor((Date.now() - Date.parse(iso)) / 1000));
-    if (diffSec < 60) return 'just now';
+    if (diffSec < 60) return t('just_now');
     const mins = Math.floor(diffSec / 60);
-    if (mins < 60) return `${mins}m ago`;
+    if (mins < 60) return `${mins}${t('min_ago')}`;
     const hours = Math.floor(mins / 60);
-    if (hours < 24) return `${hours}h ago`;
+    if (hours < 24) return `${hours}${t('hr_ago')}`;
     const days = Math.floor(hours / 24);
-    return `${days}d ago`;
+    return `${days}${t('day_ago')}`;
   }
 
   function formatDateTime(iso) {
     if (!iso) return '—';
     const d = new Date(iso);
-    return d.toLocaleString(undefined, {
+    return d.toLocaleString(getLang() === 'hi' ? 'hi-IN' : undefined, {
       month: 'short',
       day: 'numeric',
       hour: 'numeric',
@@ -114,21 +140,21 @@
   function formatCountdown(nextIso) {
     if (!nextIso) return '';
     const diffMs = Date.parse(nextIso) - Date.now();
-    if (diffMs <= 0) return 'reminder due';
+    if (diffMs <= 0) return t('reminder_due');
     const mins = Math.ceil(diffMs / 60000);
-    if (mins < 60) return `reminder in ${mins}m`;
+    if (mins < 60) return `${t('reminder_in')} ${mins}m`;
     const h = Math.floor(mins / 60);
     const m = mins % 60;
-    return m ? `reminder in ${h}h ${m}m` : `reminder in ${h}h`;
+    return m ? `${t('reminder_in')} ${h}h ${m}m` : `${t('reminder_in')} ${h}h`;
   }
 
   function formatIntervalLabel(minutes) {
     const m = Number(minutes || 120);
     if (m % 60 === 0) {
       const h = m / 60;
-      return h === 1 ? '1 hour' : `${h} hours`;
+      return `${h} ${h === 1 ? t('hour') : t('hours')}`;
     }
-    return `${m} min`;
+    return `${m} ${t('minutes')}`;
   }
 
   function urlBase64ToUint8Array(base64String) {
@@ -143,12 +169,16 @@
   }
 
   async function api(path, options = {}) {
+    const isFormData = options.body instanceof FormData;
+    const headers = isFormData
+      ? { ...(options.headers || {}) }
+      : { 'Content-Type': 'application/json', ...(options.headers || {}) };
     const opts = {
       credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
       ...options,
+      headers,
     };
-    if (opts.body && typeof opts.body !== 'string') {
+    if (!isFormData && opts.body && typeof opts.body !== 'string') {
       opts.body = JSON.stringify(opts.body);
     }
     const res = await fetch(path, opts);
@@ -161,21 +191,217 @@
     if (!res.ok) {
       const err = new Error((data && data.error) || `Request failed (${res.status})`);
       err.status = res.status;
+      err.data = data;
       throw err;
     }
     return data;
   }
 
+  async function toggleLanguage() {
+    const next = getLang() === 'hi' ? 'en' : 'hi';
+    setLang(next);
+    if (state.user) {
+      try {
+        const res = await api('/api/auth/language', { method: 'PATCH', body: { lang: next } });
+        state.user = res.user;
+      } catch (_) {}
+    }
+    render();
+    showToast(next === 'hi' ? 'भाषा हिन्दी पर सेट हो गई' : 'Language switched to English', 'success');
+  }
+
+  function langToggleButtonHtml() {
+    const cur = getLang();
+    return `<button type="button" class="lang-toggle" data-toggle-lang title="Switch Language / भाषा बदलें">${cur === 'hi' ? 'EN' : 'हिं'}</button>`;
+  }
+
   // ---------------------------------------------------------------------------
-  // Service Worker & Web Push
+  // Client-Side Image Compression & Multi-Upload
+  // ---------------------------------------------------------------------------
+  async function compressImage(file) {
+    // Skip GIFs (preserve animation) or small files
+    if (!file || file.type === 'image/gif' || file.size < 250 * 1024) {
+      return file;
+    }
+    try {
+      const bitmapUrl = URL.createObjectURL(file);
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = reject;
+        el.src = bitmapUrl;
+      });
+      URL.revokeObjectURL(bitmapUrl);
+
+      const maxDim = 1600;
+      let { width, height } = img;
+      if (width > maxDim || height > maxDim) {
+        const scale = maxDim / Math.max(width, height);
+        width = Math.round(width * scale);
+        height = Math.round(height * scale);
+      }
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, width, height);
+
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82));
+      if (!blob || blob.size >= file.size) return file;
+
+      const baseName = (file.name || 'photo').replace(/\.[^.]+$/, '');
+      return new File([blob], `${baseName}.jpg`, { type: 'image/jpeg' });
+    } catch (_) {
+      // Fallback cleanly for HEIC/un-decodable formats — server handles them
+      return file;
+    }
+  }
+
+  async function uploadEnquiryImages(enquiryId, category, files) {
+    if (!files || !files.length) return [];
+    const fd = new FormData();
+    fd.append('category', category);
+    for (const raw of files) {
+      const optimized = await compressImage(raw);
+      fd.append('images', optimized);
+    }
+    const res = await api(`/api/enquiries/${enquiryId}/images`, {
+      method: 'POST',
+      body: fd,
+    });
+    return res.images || [];
+  }
+
+  function renderDraftThumbs(files, containerId) {
+    if (!files || !files.length) return '';
+    return `
+      <div class="thumb-grid" data-thumb-list="${containerId}">
+        ${files
+          .map((f, idx) => {
+            const url = f._previewUrl || (f._previewUrl = URL.createObjectURL(f));
+            return `
+              <div class="thumb-item">
+                <img src="${url}" alt="preview" />
+                <button type="button" class="thumb-remove" data-remove-draft="${containerId}:${idx}" aria-label="Remove">×</button>
+              </div>`;
+          })
+          .join('')}
+      </div>
+    `;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Full-Screen Image Lightbox Viewer
+  // ---------------------------------------------------------------------------
+  function openLightbox(images, startIndex = 0, onDelete = null) {
+    if (!images || !images.length) return;
+    state.lightbox = {
+      images: [...images],
+      index: Math.max(0, Math.min(startIndex, images.length - 1)),
+      onDelete,
+    };
+    renderLightbox();
+  }
+
+  function closeLightbox() {
+    state.lightbox = null;
+    lightboxRoot.classList.add('hidden');
+    lightboxRoot.setAttribute('aria-hidden', 'true');
+    lightboxRoot.innerHTML = '';
+  }
+
+  function renderLightbox() {
+    if (!state.lightbox || !state.lightbox.images.length) {
+      closeLightbox();
+      return;
+    }
+    const { images, index, onDelete } = state.lightbox;
+    const img = images[index];
+    const hasMany = images.length > 1;
+    const canDel = onDelete && onDelete.canDelete(img);
+
+    lightboxRoot.innerHTML = `
+      <div class="lightbox-header">
+        <span class="lightbox-counter">${index + 1} / ${images.length}</span>
+        <button class="icon-btn" id="lb-close-btn" aria-label="${esc(t('close'))}">${ICONS.close}</button>
+      </div>
+      <div class="lightbox-stage" id="lb-stage">
+        ${hasMany ? `<button class="lightbox-nav-btn prev" id="lb-prev-btn" aria-label="Previous">‹</button>` : ''}
+        <img src="${esc(img.url)}" alt="${esc(img.original_name || 'photo')}" />
+        ${hasMany ? `<button class="lightbox-nav-btn next" id="lb-next-btn" aria-label="Next">›</button>` : ''}
+      </div>
+      <div class="lightbox-footer">
+        <span class="lightbox-caption">${esc(img.original_name || '')}</span>
+        <div style="display:flex;gap:8px;flex-shrink:0;">
+          <a class="btn btn-secondary btn-sm" href="${esc(img.url)}" download="${esc(img.original_name || 'photo.jpg')}" style="text-decoration:none;">${ICONS.download} ${esc(t('download'))}</a>
+          ${canDel ? `<button class="btn btn-danger-soft btn-sm" id="lb-delete-btn">${ICONS.trash}</button>` : ''}
+        </div>
+      </div>
+    `;
+    lightboxRoot.classList.remove('hidden');
+    lightboxRoot.setAttribute('aria-hidden', 'false');
+
+    lightboxRoot.querySelector('#lb-close-btn').addEventListener('click', closeLightbox);
+    lightboxRoot.querySelector('#lb-prev-btn')?.addEventListener('click', () => {
+      state.lightbox.index = (index - 1 + images.length) % images.length;
+      renderLightbox();
+    });
+    lightboxRoot.querySelector('#lb-next-btn')?.addEventListener('click', () => {
+      state.lightbox.index = (index + 1) % images.length;
+      renderLightbox();
+    });
+
+    // Swipe support for Android & iPhone
+    let touchStartX = 0;
+    const stage = lightboxRoot.querySelector('#lb-stage');
+    stage.addEventListener('touchstart', (e) => {
+      touchStartX = e.touches[0].clientX;
+    }, { passive: true });
+    stage.addEventListener('touchend', (e) => {
+      if (!hasMany) return;
+      const dx = e.changedTouches[0].clientX - touchStartX;
+      if (Math.abs(dx) > 45) {
+        state.lightbox.index = dx < 0
+          ? (index + 1) % images.length
+          : (index - 1 + images.length) % images.length;
+        renderLightbox();
+      }
+    }, { passive: true });
+
+    const delBtn = lightboxRoot.querySelector('#lb-delete-btn');
+    if (delBtn && onDelete) {
+      delBtn.addEventListener('click', async () => {
+        if (!window.confirm(t('delete_photo_confirm'))) return;
+        try {
+          await onDelete.run(img);
+          state.lightbox.images.splice(index, 1);
+          if (!state.lightbox.images.length) closeLightbox();
+          else {
+            state.lightbox.index = Math.min(index, state.lightbox.images.length - 1);
+            renderLightbox();
+          }
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Service Worker, Web Push & iPhone/Android Unified Install
   // ---------------------------------------------------------------------------
   async function registerServiceWorker() {
     if (!('serviceWorker' in navigator)) return null;
     try {
       const reg = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+      reg.update().catch(() => {});
       navigator.serviceWorker.addEventListener('message', (event) => {
-        if (event.data && event.data.type === 'NAVIGATE' && event.data.url) {
+        if (!event.data) return;
+        if (event.data.type === 'NAVIGATE' && event.data.url) {
           handleUrlDeepLink(event.data.url);
+        } else if (event.data.type === 'PUSH_RECEIVED' && state.user) {
+          loadAllData({ quiet: true });
         }
       });
       return reg;
@@ -185,39 +411,128 @@
     }
   }
 
-  async function checkPushState() {
-    if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) {
-      state.pushPermission = 'unsupported';
+  async function syncPushSubscriptionState({ registerIfGranted = false } = {}) {
+    const plat = getPlatform();
+    if (
+      !plat.isSecure ||
+      !('Notification' in window) ||
+      !('serviceWorker' in navigator) ||
+      !('PushManager' in window)
+    ) {
+      state.pushPermission = typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
       state.pushSubscribed = false;
       return;
     }
+
     state.pushPermission = Notification.permission;
     try {
       const reg = await navigator.serviceWorker.ready;
-      const sub = await reg.pushManager.getSubscription();
-      state.pushSubscribed = Boolean(sub);
+      let sub = await reg.pushManager.getSubscription();
+      if (!sub && registerIfGranted && Notification.permission === 'granted' && state.vapidPublicKey) {
+        sub = await reg.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(state.vapidPublicKey),
+        });
+      }
+      if (sub) {
+        state.pushSubscribed = true;
+        // Always ensure server has this device linked to the currently signed-in user
+        if (state.user) {
+          await api('/api/push/subscribe', {
+            method: 'POST',
+            body: { subscription: sub.toJSON() },
+          }).catch(() => {});
+        }
+      } else {
+        state.pushSubscribed = false;
+      }
     } catch (_) {
       state.pushSubscribed = false;
     }
   }
 
-  async function enablePushNotifications({ silent = false } = {}) {
-    if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) {
-      if (!silent) showToast('Push alerts require Chrome on Android (HTTPS or localhost).', 'error');
+  function openIosPushSheet() {
+    const plat = getPlatform();
+    openSheet(`
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div>
+          <span class="platform-pill">iPhone / iPad</span>
+          <h3 class="sheet-title">${esc(t('ios_push_title'))}</h3>
+        </div>
+        <button class="sheet-close" data-close-sheet>${ICONS.close}</button>
+      </div>
+      ${
+        !plat.isIOSSafari
+          ? `<div class="banner banner-amber" style="margin-bottom:12px;">
+               <div class="banner-content">${ICONS.alert}<span>${t('ios_safari_warning')}</span></div>
+             </div>`
+          : ''
+      }
+      <div class="detail-block">
+        <p style="margin:0 0 8px;font-size:13.5px;color:var(--slate-700);">${esc(t('ios_push_intro'))}</p>
+        <ol class="install-steps">
+          <li>${t('ios_step1')}</li>
+          <li>${t('ios_step2')}</li>
+          <li>${t('ios_step3')}</li>
+          <li>${t('ios_step4')}</li>
+        </ol>
+      </div>
+      <button class="btn btn-primary btn-block" data-close-sheet>${esc(t('got_it'))}</button>
+    `);
+  }
+
+  /**
+   * Unified "Enable" Push Notifications button for BOTH Android & iPhone!
+   * CRITICAL FOR iOS SAFARI: `Notification.requestPermission()` MUST be invoked
+   * directly inside the user click handler BEFORE any `await` calls!
+   */
+  async function enablePushNotifications() {
+    const plat = getPlatform();
+
+    if (!plat.isSecure) {
+      openSheet(`
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <h3 class="sheet-title">${esc(t('push_notifs_label'))}</h3>
+          <button class="sheet-close" data-close-sheet>${ICONS.close}</button>
+        </div>
+        <div class="info-note">${t('https_push_warning')}</div>
+        <button class="btn btn-primary btn-block" data-close-sheet>${esc(t('got_it'))}</button>
+      `);
       return false;
     }
+
+    // iPhone / iPad requires Home Screen installation before Web Push works
+    if (plat.isIOS && !plat.isStandalone) {
+      openIosPushSheet();
+      return false;
+    }
+
+    if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) {
+      if (plat.isIOS) {
+        openIosPushSheet();
+        return false;
+      }
+      showToast('Push alerts require Chrome (Android) or Safari 16.4+ (iPhone Home Screen) over HTTPS.', 'error');
+      return false;
+    }
+
     try {
+      // Request permission IMMEDIATELY inside click gesture (required by iOS Safari!)
       const perm = await Notification.requestPermission();
       state.pushPermission = perm;
       if (perm !== 'granted') {
-        if (!silent) showToast('Notification permission denied in browser settings.', 'error');
+        showToast(t('push_denied_toast'), 'error');
         render();
         return false;
       }
+
       if (!state.vapidPublicKey) {
         const boot = await api('/api/bootstrap');
         state.vapidPublicKey = boot.vapid_public_key;
       }
+
       const reg = await navigator.serviceWorker.ready;
       let sub = await reg.pushManager.getSubscription();
       if (!sub) {
@@ -226,13 +541,18 @@
           applicationServerKey: urlBase64ToUint8Array(state.vapidPublicKey),
         });
       }
-      await api('/api/push/subscribe', { method: 'POST', body: { subscription: sub.toJSON() } });
+
+      await api('/api/push/subscribe', {
+        method: 'POST',
+        body: { subscription: sub.toJSON() },
+      });
+
       state.pushSubscribed = true;
-      if (!silent) showToast('Real-time alerts enabled on this phone!', 'success');
+      showToast(t('push_active_toast'), 'success');
       render();
       return true;
     } catch (err) {
-      if (!silent) showToast(`Could not enable alerts: ${err.message}`, 'error');
+      showToast(`${t('push_test_failed')} ${err.message}`, 'error');
       return false;
     }
   }
@@ -245,16 +565,21 @@
       }
       const res = await api('/api/push/test', { method: 'POST' });
       if (res.sent > 0) {
-        showToast('Test notification sent! Check your status bar.', 'success');
+        showToast(t('push_test_sent'), 'success');
+      } else if (res.subscribed_devices === 0) {
+        state.pushSubscribed = false;
+        showToast(t('push_test_none'), 'error');
+        render();
+      } else if (res.errors && res.errors.length) {
+        showToast(`${t('push_test_failed')} ${res.errors[0]}`, 'error');
       } else {
-        showToast('Alert registered. Allow Chrome notifications on Android to see banners.', 'info');
+        showToast(t('push_test_none'), 'info');
       }
     } catch (err) {
       showToast(err.message, 'error');
     }
   }
 
-  // Install prompt listener for Android Chrome
   window.addEventListener('beforeinstallprompt', (e) => {
     e.preventDefault();
     state.installPrompt = e;
@@ -263,37 +588,71 @@
 
   window.addEventListener('appinstalled', () => {
     state.installPrompt = null;
-    state.isStandalone = true;
-    showToast('KSR CRM installed to your home screen!', 'success');
+    showToast('KSR CRM installed!', 'success');
     if (state.user) render();
   });
 
+  /**
+   * Unified "Install" button for BOTH Android & iPhone!
+   */
   async function triggerInstall() {
-    if (state.installPrompt) {
+    const plat = getPlatform();
+    if (!plat.isIOS && state.installPrompt) {
       state.installPrompt.prompt();
       const { outcome } = await state.installPrompt.userChoice;
-      if (outcome === 'accepted') {
-        state.installPrompt = null;
-      }
+      if (outcome === 'accepted') state.installPrompt = null;
       render();
       return;
     }
+
+    if (plat.isIOS) {
+      openSheet(`
+        <div class="sheet-handle"></div>
+        <div class="sheet-header">
+          <div>
+            <span class="platform-pill">iPhone / iPad</span>
+            <h3 class="sheet-title">${esc(t('install_ios_title'))}</h3>
+          </div>
+          <button class="sheet-close" data-close-sheet>${ICONS.close}</button>
+        </div>
+        ${
+          !plat.isIOSSafari
+            ? `<div class="banner banner-amber" style="margin-bottom:12px;">
+                 <div class="banner-content">${ICONS.alert}<span>${t('ios_safari_warning')}</span></div>
+               </div>`
+            : ''
+        }
+        <div class="detail-block">
+          <ol class="install-steps">
+            <li>${t('ios_step1')}</li>
+            <li>${t('ios_step2')}</li>
+            <li>${t('ios_step3')}</li>
+            <li>${t('ios_step4')}</li>
+          </ol>
+        </div>
+        <button class="btn btn-primary btn-block" data-close-sheet>${esc(t('got_it'))}</button>
+      `);
+      return;
+    }
+
     openSheet(`
       <div class="sheet-handle"></div>
       <div class="sheet-header">
-        <h3 class="sheet-title">Install on Android</h3>
+        <div>
+          <span class="platform-pill">Android</span>
+          <h3 class="sheet-title">${esc(t('install_android_title'))}</h3>
+        </div>
         <button class="sheet-close" data-close-sheet>${ICONS.close}</button>
       </div>
       <div class="detail-block">
-        <div class="detail-label">Install without Play Store</div>
-        <ol style="margin:8px 0 0 18px;padding:0;font-size:14px;color:var(--slate-700);line-height:1.65;">
-          <li>Open this page in <strong>Google Chrome</strong> on your Android phone.</li>
-          <li>Tap the <strong>⋮ Menu</strong> button in the top-right corner.</li>
-          <li>Tap <strong>Add to Home screen</strong> or <strong>Install app</strong>.</li>
-          <li>Confirm — KSR CRM launches full-screen just like a native app!</li>
+        <ol class="install-steps">
+          <li>${t('android_step1')}</li>
+          <li>${t('android_step2')}</li>
+          <li>${t('android_step3')}</li>
+          <li>${t('android_step4')}</li>
         </ol>
       </div>
-      <button class="btn btn-primary btn-block" data-close-sheet>Got it</button>
+      <button class="btn btn-primary btn-block" data-close-sheet>${esc(t('got_it'))}</button>
     `);
   }
 
@@ -319,7 +678,31 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Data Loading & Sync
+  // OTP Resend Countdown Timer
+  // ---------------------------------------------------------------------------
+  function startResendTimer(seconds = 30) {
+    clearInterval(state.resendTimer);
+    state.resendCountdown = Math.max(0, seconds);
+    state.resendTimer = setInterval(() => {
+      state.resendCountdown = Math.max(0, state.resendCountdown - 1);
+      const btn = appEl.querySelector('#resend-otp-btn');
+      if (btn) {
+        if (state.resendCountdown > 0) {
+          btn.disabled = true;
+          btn.textContent = `${t('resend_in')} ${state.resendCountdown}s`;
+        } else {
+          btn.disabled = false;
+          btn.textContent = t('resend_otp');
+          clearInterval(state.resendTimer);
+        }
+      } else {
+        clearInterval(state.resendTimer);
+      }
+    }, 1000);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Data Loading & Live Polling
   // ---------------------------------------------------------------------------
   async function loadAllData({ quiet = false } = {}) {
     if (!state.user) return;
@@ -341,9 +724,7 @@
         api(`/api/enquiries?${params.toString()}`),
         api('/api/notifications'),
       ];
-      if (state.user.role === 'owner') {
-        reqs.push(api('/api/staff'));
-      }
+      if (state.user.role === 'owner') reqs.push(api('/api/staff'));
 
       const results = await Promise.all(reqs);
       state.meta = results[0];
@@ -363,16 +744,15 @@
         state.lastKnownNotifId = 0;
       }
 
-      if (state.user.role === 'owner') {
-        state.staff = results[3];
-      }
+      if (state.user.role === 'owner') state.staff = results[3];
 
       if (!quiet) render();
-      else updateUnreadBadgesOnly();
+      else if (state.activeTab !== 'create') render();
     } catch (err) {
       if (err.status === 401) {
         stopPolling();
         state.user = null;
+        state.authView = 'login';
         render();
         return;
       }
@@ -380,15 +760,10 @@
     }
   }
 
-  function updateUnreadBadgesOnly() {
-    render();
-  }
-
   function startPolling() {
     stopPolling();
     state.pollTimer = setInterval(() => {
-      if (document.visibilityState === 'visible' && sheetRoot.classList.contains('hidden')) {
-        // Avoid re-rendering while user is actively typing in a form tab
+      if (document.visibilityState === 'visible' && sheetRoot.classList.contains('hidden') && !state.lightbox) {
         if (state.activeTab === 'create') {
           api('/api/notifications')
             .then((n) => {
@@ -417,7 +792,7 @@
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && state.user) {
-      loadAllData({ quiet: false });
+      loadAllData({ quiet: true });
     }
   });
 
@@ -428,11 +803,8 @@
       if (eqId) {
         const parsed = parseInt(eqId, 10);
         if (!Number.isNaN(parsed)) {
-          if (state.user) {
-            openEnquiryDetail(parsed);
-          } else {
-            state.pendingDeepLinkId = parsed;
-          }
+          if (state.user) openEnquiryDetail(parsed);
+          else state.pendingDeepLinkId = parsed;
         }
       }
     } catch (_) {}
@@ -442,6 +814,7 @@
   // Boot
   // ---------------------------------------------------------------------------
   async function boot() {
+    document.documentElement.lang = getLang();
     registerServiceWorker();
     const urlParams = new URLSearchParams(window.location.search);
     if (urlParams.get('enquiry')) {
@@ -451,17 +824,25 @@
     try {
       state.boot = await api('/api/bootstrap');
       state.settings = state.boot.settings || state.settings;
+      state.smsStatus = state.boot.sms || state.smsStatus;
       state.vapidPublicKey = state.boot.vapid_public_key;
 
-      if (!state.boot.needs_setup) {
+      if (state.boot.needs_setup) {
+        state.authView = 'setup';
+      } else {
+        state.authView = 'login';
         try {
           const me = await api('/api/auth/me');
           state.user = me.user;
           state.settings = me.settings || state.settings;
+          state.smsStatus = me.sms || state.smsStatus;
           state.vapidPublicKey = me.vapid_public_key || state.vapidPublicKey;
           state.unreadCount = me.unread_notifications || 0;
+          if (me.user.preferred_lang && !localStorage.getItem('ksr_lang')) {
+            setLang(me.user.preferred_lang);
+          }
           state.activeTab = state.user.role === 'owner' ? 'pipeline' : 'leads';
-          await checkPushState();
+          await syncPushSubscriptionState({ registerIfGranted: true });
           await loadAllData();
           startPolling();
           if (state.pendingDeepLinkId) {
@@ -474,11 +855,32 @@
           state.user = null;
         }
       }
-    } catch (err) {
+    } catch (_) {
       showToast('Unable to reach server. Please refresh.', 'error');
     }
 
     render();
+  }
+
+  async function onAuthenticated(res) {
+    clearInterval(state.resendTimer);
+    state.authChallenge = null;
+    state.user = res.user;
+    state.settings = res.settings || state.settings;
+    state.smsStatus = res.sms || state.smsStatus;
+    state.activeTab = state.user.role === 'owner' ? 'pipeline' : 'leads';
+    // Sync current UI language with account preference on backend
+    if (getLang() !== res.user.preferred_lang) {
+      api('/api/auth/language', { method: 'PATCH', body: { lang: getLang() } }).catch(() => {});
+    }
+    await syncPushSubscriptionState({ registerIfGranted: true });
+    await loadAllData();
+    startPolling();
+    if (state.pendingDeepLinkId) {
+      const id = state.pendingDeepLinkId;
+      state.pendingDeepLinkId = null;
+      openEnquiryDetail(id);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -488,18 +890,14 @@
     if (btnEl) {
       btnEl.disabled = true;
       btnEl.dataset.prevHtml = btnEl.innerHTML;
-      btnEl.textContent = 'Connecting…';
+      btnEl.textContent = '…';
     }
     try {
       const res = await api(`/api/enquiries/${enquiryId}/call`, { method: 'POST' });
-      // Optimistically update local enquiry list
       const idx = state.enquiries.findIndex((e) => e.id === enquiryId);
-      if (idx !== -1 && res.enquiry) {
-        state.enquiries[idx] = res.enquiry;
-      }
-      showToast('Owner notified • Opening dialer…', 'success');
+      if (idx !== -1 && res.enquiry) state.enquiries[idx] = res.enquiry;
+      showToast(t('owner_notified_dialer'), 'success');
 
-      // Navigate via opaque short-lived server redirect (no phone number in DOM/JSON)
       const a = document.createElement('a');
       a.href = res.redirect_url;
       a.rel = 'noreferrer noopener';
@@ -507,9 +905,7 @@
       a.click();
       a.remove();
 
-      setTimeout(() => {
-        loadAllData({ quiet: false });
-      }, 600);
+      setTimeout(() => loadAllData({ quiet: false }), 600);
     } catch (err) {
       showToast(err.message, 'error');
       if (btnEl && btnEl.dataset.prevHtml) {
@@ -520,26 +916,34 @@
   }
 
   function openCompleteSheet(enquiry) {
-    const quickTags = [
-      'Interested',
-      'Follow-up Requested',
-      'Quote Sent',
-      'Site Visit Scheduled',
-      'Not Interested',
-      'No Answer / Switched Off',
-    ];
+    const quickTags = t('quick_tags');
+    const draftFiles = [];
+
     const notCalledWarning =
       enquiry.call_count === 0
         ? `<div class="banner banner-amber" style="margin-bottom:12px;">
-             <div class="banner-content">${ICONS.alert}<span>You haven't tapped <strong>Call Now</strong> yet for this enquiry. Consider calling first so the owner is alerted.</span></div>
+             <div class="banner-content">${ICONS.alert}<span>${t('not_called_warn')}</span></div>
            </div>`
         : '';
+
+    const drawCompleteDrafts = () => {
+      const wrap = sheetRoot.querySelector('#complete-thumbs-wrap');
+      if (!wrap) return;
+      wrap.innerHTML = renderDraftThumbs(draftFiles, 'complete');
+      wrap.querySelectorAll('[data-remove-draft]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const idx = parseInt(btn.dataset.removeDraft.split(':')[1], 10);
+          draftFiles.splice(idx, 1);
+          drawCompleteDrafts();
+        });
+      });
+    };
 
     openSheet(`
       <div class="sheet-handle"></div>
       <div class="sheet-header">
         <div>
-          <h3 class="sheet-title">Complete Call</h3>
+          <h3 class="sheet-title">${esc(t('complete_call_title'))}</h3>
           <div style="font-size:13px;color:var(--slate-500);margin-top:2px;">${esc(enquiry.customer_name)} • ${esc(enquiry.product_name)}</div>
         </div>
         <button class="sheet-close" data-close-sheet>${ICONS.close}</button>
@@ -548,24 +952,30 @@
       <div id="complete-error" class="form-error hidden"></div>
       <form id="complete-form">
         <div class="field">
-          <label>Quick Outcome Tag</label>
+          <label>${esc(t('quick_outcome'))}</label>
           <div class="quick-chips">
             ${quickTags
-              .map(
-                (tag) =>
-                  `<button type="button" class="quick-chip" data-quick-note="${esc(tag)}">${esc(tag)}</button>`
-              )
+              .map((tag) => `<button type="button" class="quick-chip" data-quick-note="${esc(tag)}">${esc(tag)}</button>`)
               .join('')}
           </div>
         </div>
         <div class="field">
-          <label for="completion-notes">Call Notes * <span style="font-weight:400;color:var(--slate-500);">(required)</span></label>
-          <textarea id="completion-notes" name="notes" placeholder="Summarize customer requirement, budget, next steps, or callback time…" required></textarea>
-          <div class="field-help">These notes will be sent directly to the business owner.</div>
+          <label for="completion-notes">${esc(t('call_notes_label'))}</label>
+          <textarea id="completion-notes" name="notes" placeholder="${esc(t('call_notes_ph'))}" required></textarea>
+          <div class="field-help">${esc(t('call_notes_help'))}</div>
+        </div>
+        <div class="field">
+          <label>${esc(t('completion_photos'))}</label>
+          <label class="img-picker-btn" for="complete-img-input">
+            ${ICONS.camera} <span>${esc(t('add_photos'))}</span>
+          </label>
+          <input id="complete-img-input" type="file" accept="image/*" multiple class="sr-only" />
+          <div class="field-help">${esc(t('upload_photos_hint'))}</div>
+          <div id="complete-thumbs-wrap"></div>
         </div>
         <div class="button-row">
-          <button type="button" class="btn btn-secondary" data-close-sheet>Cancel</button>
-          <button type="submit" class="btn btn-emerald" id="complete-submit-btn">${ICONS.check} Mark Complete</button>
+          <button type="button" class="btn btn-secondary" data-close-sheet>${esc(t('cancel'))}</button>
+          <button type="submit" class="btn btn-emerald" id="complete-submit-btn">${ICONS.check} ${esc(t('mark_complete'))}</button>
         </div>
       </form>
     `);
@@ -581,32 +991,44 @@
       });
     });
 
+    sheetRoot.querySelector('#complete-img-input').addEventListener('change', (e) => {
+      const picked = Array.from(e.target.files || []);
+      for (const f of picked) {
+        if (draftFiles.length < 10) draftFiles.push(f);
+      }
+      e.target.value = '';
+      drawCompleteDrafts();
+    });
+
     sheetRoot.querySelector('#complete-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const errBox = sheetRoot.querySelector('#complete-error');
       const submitBtn = sheetRoot.querySelector('#complete-submit-btn');
       const notes = notesEl.value.trim();
       if (notes.length < 3) {
-        errBox.textContent = 'Please add brief call notes before marking complete.';
+        errBox.textContent = t('notes_required_err');
         errBox.classList.remove('hidden');
         return;
       }
       errBox.classList.add('hidden');
       submitBtn.disabled = true;
-      submitBtn.textContent = 'Saving…';
+      submitBtn.textContent = draftFiles.length ? t('uploading_photos') : t('saving');
       try {
+        if (draftFiles.length > 0) {
+          await uploadEnquiryImages(enquiry.id, 'completion', draftFiles);
+        }
         await api(`/api/enquiries/${enquiry.id}/complete`, {
           method: 'POST',
           body: { notes },
         });
         closeSheet();
-        showToast('Enquiry marked completed & owner notified!', 'success');
+        showToast(t('enquiry_completed_toast'), 'success');
         await loadAllData();
       } catch (err) {
         errBox.textContent = err.message;
         errBox.classList.remove('hidden');
         submitBtn.disabled = false;
-        submitBtn.innerHTML = `${ICONS.check} Mark Complete`;
+        submitBtn.innerHTML = `${ICONS.check} ${esc(t('mark_complete'))}`;
       }
     });
   }
@@ -618,22 +1040,40 @@
       const isOverdue = enquiry.status === 'pending' && enquiry.reminder_count > 0;
       const statusClass = isOverdue ? 'overdue' : enquiry.status;
       const statusLabel = isOverdue
-        ? `Overdue (${enquiry.reminder_count}x)`
+        ? `${t('status_overdue')} (${enquiry.reminder_count}x)`
         : enquiry.status === 'pending'
-        ? 'Awaiting Call'
+        ? t('status_awaiting')
         : enquiry.status === 'contacted'
-        ? 'Contacted'
-        : 'Completed';
+        ? t('status_contacted')
+        : t('status_completed');
 
       const staffOptions = isOwner
         ? state.staff
             .filter((s) => s.is_active || s.id === enquiry.assigned_to)
             .map(
               (s) =>
-                `<option value="${s.id}" ${s.id === enquiry.assigned_to ? 'selected' : ''}>${esc(s.name)}${s.is_active ? '' : ' (Inactive)'}</option>`
+                `<option value="${s.id}" ${s.id === enquiry.assigned_to ? 'selected' : ''}>${esc(s.name)}${s.is_active ? '' : ` (${t('inactive')})`}</option>`
             )
             .join('')
         : '';
+
+      const enquiryImgs = enquiry.enquiry_images || [];
+      const completionImgs = enquiry.completion_images || [];
+
+      const renderGallery = (imgs, gridKey) => {
+        if (!imgs.length) return `<div style="font-size:12.5px;color:var(--slate-400);margin-top:4px;">${esc(t('no_photos_yet'))}</div>`;
+        return `
+          <div class="thumb-grid">
+            ${imgs
+              .map(
+                (img, idx) => `
+                <div class="thumb-item" data-open-img="${gridKey}:${idx}">
+                  <img src="${esc(img.url)}" alt="${esc(img.original_name || 'photo')}" loading="lazy" />
+                </div>`
+              )
+              .join('')}
+          </div>`;
+      };
 
       const callLogsHtml =
         enquiry.call_logs && enquiry.call_logs.length > 0
@@ -643,12 +1083,12 @@
                   (c) => `
                   <div class="timeline-item">
                     <span class="timeline-dot"></span>
-                    <span><strong>${esc(c.staff_name || 'Staff')}</strong> called • ${esc(formatDateTime(c.called_at))}</span>
+                    <span><strong>${esc(c.staff_name || 'Staff')}</strong> • ${esc(formatDateTime(c.called_at))}</span>
                   </div>`
                 )
                 .join('')}
             </div>`
-          : `<div style="font-size:13px;color:var(--slate-500);">No calls logged yet.</div>`;
+          : `<div style="font-size:13px;color:var(--slate-500);">${esc(t('no_calls_yet'))}</div>`;
 
       openSheet(`
         <div class="sheet-handle"></div>
@@ -664,30 +1104,55 @@
         ${
           isOwner
             ? `<div class="detail-block">
-                <div class="detail-label">Customer Phone (Owner Only)</div>
+                <div class="detail-label">${esc(t('phone_owner_label'))}</div>
                 <div class="detail-phone-row">
                   <strong style="font-size:17px;font-variant-numeric:tabular-nums;">${esc(enquiry.customer_phone)}</strong>
                   <div style="display:flex;gap:6px;">
-                    <button class="btn btn-secondary btn-sm" id="copy-owner-phone">${ICONS.copy} Copy</button>
-                    <a class="btn btn-emerald btn-sm" href="tel:${esc(enquiry.customer_phone)}" style="text-decoration:none;">${ICONS.phone} Call</a>
+                    <button class="btn btn-secondary btn-sm" id="copy-owner-phone">${ICONS.copy} ${esc(t('copy'))}</button>
+                    <a class="btn btn-emerald btn-sm" href="tel:${esc(enquiry.customer_phone)}" style="text-decoration:none;">${ICONS.phone} ${esc(t('call'))}</a>
                   </div>
                 </div>
               </div>`
             : `<div class="detail-block" style="display:flex;align-items:center;gap:8px;color:var(--slate-600);font-size:13.5px;">
-                ${ICONS.lock} <span>Customer phone number is protected. Tap <strong>Call Now</strong> below to place the call.</span>
+                ${ICONS.lock} <span>${t('number_protected_detail')}</span>
               </div>`
         }
 
         <div class="detail-block">
-          <div class="detail-label">Enquiry Description</div>
-          <div class="detail-value">${enquiry.description ? esc(enquiry.description) : '<span style="color:var(--slate-400);">No description added.</span>'}</div>
+          <div class="detail-label">${esc(t('enquiry_desc_label'))}</div>
+          <div class="detail-value">${enquiry.description ? esc(enquiry.description) : `<span style="color:var(--slate-400);">${esc(t('no_desc'))}</span>`}</div>
+        </div>
+
+        <div class="detail-block">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div class="detail-label" style="margin:0;">${esc(t('enquiry_photos'))} (${enquiryImgs.length})</div>
+            ${
+              isOwner && enquiryImgs.length < 10
+                ? `<label class="link-btn" for="detail-add-eq-img" style="cursor:pointer;">+ ${esc(t('add_photos'))}</label>
+                   <input id="detail-add-eq-img" type="file" accept="image/*" multiple class="sr-only" />`
+                : ''
+            }
+          </div>
+          ${renderGallery(enquiryImgs, 'enquiry')}
         </div>
 
         ${
-          enquiry.completion_notes
+          enquiry.completion_notes || completionImgs.length > 0 || enquiry.status === 'completed'
             ? `<div class="detail-block" style="background:var(--emerald-50);border-color:#a7f3d0;">
-                <div class="detail-label" style="color:var(--emerald-700);">Completion Notes • ${esc(formatDateTime(enquiry.completed_at))}</div>
-                <div class="detail-value" style="color:var(--emerald-700);">${esc(enquiry.completion_notes)}</div>
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                  <div class="detail-label" style="color:var(--emerald-700);margin:0;">${esc(t('completion_notes_label'))}${enquiry.completed_at ? ` • ${esc(formatDateTime(enquiry.completed_at))}` : ''}</div>
+                </div>
+                ${enquiry.completion_notes ? `<div class="detail-value" style="color:var(--emerald-700);margin-top:4px;">${esc(enquiry.completion_notes)}</div>` : ''}
+                <div style="display:flex;align-items:center;justify-content:space-between;margin-top:10px;">
+                  <div class="detail-label" style="color:var(--emerald-700);margin:0;">${esc(t('completion_photos'))} (${completionImgs.length})</div>
+                  ${
+                    completionImgs.length < 10
+                      ? `<label class="link-btn" for="detail-add-comp-img" style="color:var(--emerald-700);cursor:pointer;">+ ${esc(t('add_photos'))}</label>
+                         <input id="detail-add-comp-img" type="file" accept="image/*" multiple class="sr-only" />`
+                      : ''
+                  }
+                </div>
+                ${renderGallery(completionImgs, 'completion')}
               </div>`
             : ''
         }
@@ -695,17 +1160,17 @@
         ${
           isOwner
             ? `<div class="detail-block">
-                <div class="detail-label">Assigned Sales Member</div>
+                <div class="detail-label">${esc(t('assigned_member_label'))}</div>
                 <div style="display:flex;gap:8px;margin-top:6px;">
                   <select id="detail-reassign-select" style="flex:1;height:40px;border-radius:10px;border:1.5px solid var(--slate-200);padding:0 10px;background:#fff;">
-                    <option value="">Unassigned</option>
+                    <option value="">${esc(t('unassigned'))}</option>
                     ${staffOptions}
                   </select>
-                  <button class="btn btn-primary btn-sm" id="detail-reassign-btn">Save</button>
+                  <button class="btn btn-primary btn-sm" id="detail-reassign-btn">${esc(t('save'))}</button>
                 </div>
                 ${
                   enquiry.status === 'pending' && enquiry.assigned_to && enquiry.next_reminder_at
-                    ? `<div class="field-help" style="margin-top:7px;">${ICONS.clock} Auto-reminder every ${esc(formatIntervalLabel(state.settings.reminder_interval_minutes))} • Next ${esc(formatCountdown(enquiry.next_reminder_at))}</div>`
+                    ? `<div class="field-help" style="margin-top:7px;">${ICONS.clock} ${esc(t('auto_remind_help'))} ${esc(formatIntervalLabel(state.settings.reminder_interval_minutes))} • ${esc(formatCountdown(enquiry.next_reminder_at))}</div>`
                     : ''
                 }
               </div>`
@@ -713,57 +1178,99 @@
         }
 
         <div class="detail-block">
-          <div class="detail-label">Call Activity (${enquiry.call_count})</div>
+          <div class="detail-label">${esc(t('call_activity'))} (${enquiry.call_count})</div>
           ${callLogsHtml}
         </div>
 
         <div class="button-stack" style="margin-top:14px;">
           ${
             !isOwner && enquiry.status !== 'completed'
-              ? `<button class="btn btn-call btn-block" id="detail-call-btn">${ICONS.phone} ${enquiry.call_count > 0 ? 'Call Customer Again' : 'Call Now'}</button>
-                 <button class="btn btn-primary btn-block" id="detail-complete-btn">${ICONS.checkCircle} Mark Call Completed & Add Notes</button>`
+              ? `<button class="btn btn-call btn-block" id="detail-call-btn">${ICONS.phone} ${esc(enquiry.call_count > 0 ? t('call_customer_again') : t('call_now'))}</button>
+                 <button class="btn btn-primary btn-block" id="detail-complete-btn">${ICONS.checkCircle} ${esc(t('mark_call_completed'))}</button>`
               : ''
           }
           ${
             isOwner && enquiry.status !== 'completed' && enquiry.assigned_to
-              ? `<button class="btn btn-amber btn-block" id="detail-remind-btn">${ICONS.bellRing} Send Reminder Nudge Now</button>`
+              ? `<button class="btn btn-amber btn-block" id="detail-remind-btn">${ICONS.bellRing} ${esc(t('send_reminder_nudge'))}</button>`
               : ''
           }
           ${
             isOwner
               ? `<div class="button-row">
-                   <button class="btn btn-secondary" id="detail-edit-btn">Edit Enquiry</button>
-                   <button class="btn btn-danger-soft" id="detail-delete-btn">Delete</button>
+                   <button class="btn btn-secondary" id="detail-edit-btn">${esc(t('edit_enquiry'))}</button>
+                   <button class="btn btn-danger-soft" id="detail-delete-btn">${esc(t('delete'))}</button>
                  </div>`
               : ''
           }
         </div>
       `);
 
-      const callBtn = sheetRoot.querySelector('#detail-call-btn');
-      if (callBtn) {
-        callBtn.addEventListener('click', () => {
-          closeSheet();
-          handleCallNow(enquiry.id);
+      // Gallery Lightbox bindings
+      const deleteHandler = {
+        canDelete: (img) => isOwner || (img.uploaded_by === state.user.id && img.category === 'completion'),
+        run: async (img) => {
+          await api(`/api/images/${img.id}`, { method: 'DELETE' });
+          await loadAllData({ quiet: true });
+          openEnquiryDetail(id);
+        },
+      };
+
+      sheetRoot.querySelectorAll('[data-open-img]').forEach((el) => {
+        el.addEventListener('click', () => {
+          const [key, idxStr] = el.dataset.openImg.split(':');
+          const list = key === 'enquiry' ? enquiryImgs : completionImgs;
+          openLightbox(list, parseInt(idxStr, 10), deleteHandler);
         });
-      }
+      });
 
-      const compBtn = sheetRoot.querySelector('#detail-complete-btn');
-      if (compBtn) {
-        compBtn.addEventListener('click', () => openCompleteSheet(enquiry));
-      }
-
-      const copyBtn = sheetRoot.querySelector('#copy-owner-phone');
-      if (copyBtn) {
-        copyBtn.addEventListener('click', async () => {
+      // Add more images directly inside Detail sheet
+      const addEqImg = sheetRoot.querySelector('#detail-add-eq-img');
+      if (addEqImg) {
+        addEqImg.addEventListener('change', async (e) => {
+          const files = Array.from(e.target.files || []);
+          if (!files.length) return;
+          showToast(t('uploading_photos'), 'info');
           try {
-            await navigator.clipboard.writeText(enquiry.customer_phone);
-            showToast('Phone number copied!', 'success');
-          } catch (_) {
-            showToast(enquiry.customer_phone, 'info');
+            const added = await uploadEnquiryImages(id, 'enquiry', files);
+            showToast(`${added.length} ${t('photo_uploaded')}`, 'success');
+            await loadAllData({ quiet: true });
+            openEnquiryDetail(id);
+          } catch (err) {
+            showToast(err.message, 'error');
           }
         });
       }
+
+      const addCompImg = sheetRoot.querySelector('#detail-add-comp-img');
+      if (addCompImg) {
+        addCompImg.addEventListener('change', async (e) => {
+          const files = Array.from(e.target.files || []);
+          if (!files.length) return;
+          showToast(t('uploading_photos'), 'info');
+          try {
+            const added = await uploadEnquiryImages(id, 'completion', files);
+            showToast(`${added.length} ${t('photo_uploaded')}`, 'success');
+            await loadAllData({ quiet: true });
+            openEnquiryDetail(id);
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
+        });
+      }
+
+      sheetRoot.querySelector('#detail-call-btn')?.addEventListener('click', () => {
+        closeSheet();
+        handleCallNow(enquiry.id);
+      });
+      sheetRoot.querySelector('#detail-complete-btn')?.addEventListener('click', () => openCompleteSheet(enquiry));
+      sheetRoot.querySelector('#copy-owner-phone')?.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(enquiry.customer_phone);
+          showToast('Copied!', 'success');
+        } catch (_) {
+          showToast(enquiry.customer_phone, 'info');
+        }
+      });
 
       const reassignBtn = sheetRoot.querySelector('#detail-reassign-btn');
       if (reassignBtn) {
@@ -775,7 +1282,7 @@
               method: 'PATCH',
               body: { assigned_to: val === '' ? null : parseInt(val, 10) },
             });
-            showToast(val ? 'Assignment updated & staff notified!' : 'Marked unassigned', 'success');
+            showToast(t('synced'), 'success');
             closeSheet();
             await loadAllData();
           } catch (err) {
@@ -791,7 +1298,7 @@
           remindBtn.disabled = true;
           try {
             await api(`/api/enquiries/${enquiry.id}/remind`, { method: 'POST' });
-            showToast('Reminder sent to sales member!', 'success');
+            showToast(t('synced'), 'success');
             await loadAllData();
             openEnquiryDetail(enquiry.id);
           } catch (err) {
@@ -801,61 +1308,80 @@
         });
       }
 
-      const editBtn = sheetRoot.querySelector('#detail-edit-btn');
-      if (editBtn) {
-        editBtn.addEventListener('click', () => openEditEnquirySheet(enquiry));
-      }
-
-      const delBtn = sheetRoot.querySelector('#detail-delete-btn');
-      if (delBtn) {
-        delBtn.addEventListener('click', async () => {
-          if (!window.confirm(`Delete enquiry for ${enquiry.customer_name}?`)) return;
-          try {
-            await api(`/api/enquiries/${enquiry.id}`, { method: 'DELETE' });
-            showToast('Enquiry deleted', 'success');
-            closeSheet();
-            await loadAllData();
-          } catch (err) {
-            showToast(err.message, 'error');
-          }
-        });
-      }
+      sheetRoot.querySelector('#detail-edit-btn')?.addEventListener('click', () => openEditEnquirySheet(enquiry));
+      sheetRoot.querySelector('#detail-delete-btn')?.addEventListener('click', async () => {
+        if (!window.confirm(`${t('delete_enquiry_confirm')} ${enquiry.customer_name}?`)) return;
+        try {
+          await api(`/api/enquiries/${enquiry.id}`, { method: 'DELETE' });
+          closeSheet();
+          await loadAllData();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
     } catch (err) {
       showToast(err.message, 'error');
     }
   }
 
   function openEditEnquirySheet(enquiry) {
+    const draftFiles = [];
+    const drawDrafts = () => {
+      const wrap = sheetRoot.querySelector('#edit-eq-thumbs-wrap');
+      if (!wrap) return;
+      wrap.innerHTML = renderDraftThumbs(draftFiles, 'edit');
+      wrap.querySelectorAll('[data-remove-draft]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          draftFiles.splice(parseInt(btn.dataset.removeDraft.split(':')[1], 10), 1);
+          drawDrafts();
+        });
+      });
+    };
+
     openSheet(`
       <div class="sheet-handle"></div>
       <div class="sheet-header">
-        <h3 class="sheet-title">Edit Enquiry</h3>
+        <h3 class="sheet-title">${esc(t('edit_enquiry'))}</h3>
         <button class="sheet-close" data-close-sheet>${ICONS.close}</button>
       </div>
       <div id="edit-eq-error" class="form-error hidden"></div>
       <form id="edit-eq-form">
         <div class="field">
-          <label>Customer Name *</label>
+          <label>${esc(t('customer_name_label'))}</label>
           <input name="customer_name" required value="${esc(enquiry.customer_name)}" />
         </div>
         <div class="field">
-          <label>Customer Phone Number *</label>
+          <label>${esc(t('customer_phone_label'))}</label>
           <input name="customer_phone" type="tel" required value="${esc(enquiry.customer_phone)}" />
         </div>
         <div class="field">
-          <label>Product Name *</label>
+          <label>${esc(t('product_name_label'))}</label>
           <input name="product_name" required value="${esc(enquiry.product_name)}" />
         </div>
         <div class="field">
-          <label>Enquiry Description</label>
+          <label>${esc(t('enquiry_desc_input'))}</label>
           <textarea name="description">${esc(enquiry.description)}</textarea>
         </div>
+        <div class="field">
+          <label>${esc(t('add_photos'))} (${esc(t('enquiry_photos'))})</label>
+          <label class="img-picker-btn" for="edit-eq-img-input">${ICONS.camera} <span>${esc(t('add_photos'))}</span></label>
+          <input id="edit-eq-img-input" type="file" accept="image/*" multiple class="sr-only" />
+          <div id="edit-eq-thumbs-wrap"></div>
+        </div>
         <div class="button-row">
-          <button type="button" class="btn btn-secondary" data-close-sheet>Cancel</button>
-          <button type="submit" class="btn btn-primary">Save Changes</button>
+          <button type="button" class="btn btn-secondary" data-close-sheet>${esc(t('cancel'))}</button>
+          <button type="submit" class="btn btn-primary">${esc(t('save_changes'))}</button>
         </div>
       </form>
     `);
+
+    sheetRoot.querySelector('#edit-eq-img-input').addEventListener('change', (e) => {
+      for (const f of Array.from(e.target.files || [])) {
+        if (draftFiles.length < 10) draftFiles.push(f);
+      }
+      e.target.value = '';
+      drawDrafts();
+    });
 
     sheetRoot.querySelector('#edit-eq-form').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -871,7 +1397,10 @@
             description: fd.get('description'),
           },
         });
-        showToast('Enquiry updated!', 'success');
+        if (draftFiles.length) {
+          await uploadEnquiryImages(enquiry.id, 'enquiry', draftFiles);
+        }
+        showToast(t('synced'), 'success');
         closeSheet();
         await loadAllData();
       } catch (err) {
@@ -885,25 +1414,24 @@
     openSheet(`
       <div class="sheet-handle"></div>
       <div class="sheet-header">
-        <h3 class="sheet-title">Add Sales Member</h3>
+        <h3 class="sheet-title">${esc(t('add_member_title'))}</h3>
         <button class="sheet-close" data-close-sheet>${ICONS.close}</button>
       </div>
       <div id="add-staff-error" class="form-error hidden"></div>
       <form id="add-staff-form">
         <div class="field">
-          <label>Full Name *</label>
-          <input name="name" placeholder="e.g. Rohan Deshmukh" required />
+          <label>${esc(t('full_name'))}</label>
+          <input name="name" required />
         </div>
         <div class="field">
-          <label>Mobile Number (Login ID) *</label>
-          <input name="phone" type="tel" inputmode="tel" placeholder="e.g. 9876543210" required />
+          <label>${esc(t('mobile_number_req'))}</label>
+          <input name="phone" type="tel" inputmode="tel" required />
         </div>
         <div class="field">
-          <label>Initial PIN / Password *</label>
-          <input name="password" type="text" placeholder="At least 4 digits/chars (e.g. 1234)" required minlength="4" />
-          <div class="field-help">Share this mobile number and PIN with your sales member so they can sign in on their Android phone.</div>
+          <label>${esc(t('initial_pin_label'))}</label>
+          <input name="password" type="text" required minlength="4" />
         </div>
-        <button type="submit" class="btn btn-emerald btn-block">Add Member</button>
+        <button type="submit" class="btn btn-emerald btn-block">${esc(t('add_member'))}</button>
       </form>
     `);
 
@@ -911,14 +1439,11 @@
       e.preventDefault();
       const fd = new FormData(e.target);
       const errBox = sheetRoot.querySelector('#add-staff-error');
+      const name = fd.get('name');
       const phone = fd.get('phone');
       const password = fd.get('password');
-      const name = fd.get('name');
       try {
-        await api('/api/staff', {
-          method: 'POST',
-          body: { name, phone, password },
-        });
+        await api('/api/staff', { method: 'POST', body: { name, phone, password } });
         await loadAllData();
         showShareCredentialsSheet({ name, phone, password });
       } catch (err) {
@@ -930,31 +1455,29 @@
 
   function showShareCredentialsSheet({ name, phone, password }) {
     const appUrl = window.location.origin;
-    const text = `Hi ${name}, you've been added to ${state.settings.business_name}.\n\nOpen: ${appUrl}\nPhone: ${phone}\nPIN: ${password}\n\nTip: Tap Chrome menu ⋮ → Add to Home screen to install as an app and allow notifications.`;
+    const text = `Hi ${name}, you've been added to ${state.settings.business_name}.\n\nOpen: ${appUrl}\nPhone: ${phone}\nPIN: ${password}\n\nNote: Sign in uses SMS OTP 2FA. Add to Home Screen on Android Chrome or iPhone Safari for full-screen app & notification-bar alerts.`;
 
     openSheet(`
       <div class="sheet-handle"></div>
       <div class="sheet-header">
-        <h3 class="sheet-title">Member Added!</h3>
+        <h3 class="sheet-title">${esc(t('share_cred_title'))}</h3>
         <button class="sheet-close" data-close-sheet>${ICONS.close}</button>
       </div>
       <div class="detail-block" style="background:var(--emerald-50);border-color:#a7f3d0;">
-        <div class="detail-label" style="color:var(--emerald-700);">Share Login Details</div>
+        <div class="detail-label" style="color:var(--emerald-700);">${esc(t('share_cred_label'))}</div>
         <div class="detail-value" style="font-size:13.5px;">${esc(text)}</div>
       </div>
       <div class="button-row">
-        <button class="btn btn-secondary" id="copy-cred-btn">${ICONS.copy} Copy</button>
-        <button class="btn btn-emerald" id="share-cred-btn">${ICONS.share} Share</button>
+        <button class="btn btn-secondary" id="copy-cred-btn">${ICONS.copy} ${esc(t('copy'))}</button>
+        <button class="btn btn-emerald" id="share-cred-btn">${ICONS.share} ${esc(t('share'))}</button>
       </div>
     `);
 
     sheetRoot.querySelector('#copy-cred-btn').addEventListener('click', async () => {
       try {
         await navigator.clipboard.writeText(text);
-        showToast('Invite copied! Paste into WhatsApp or SMS.', 'success');
-      } catch (_) {
-        showToast('Long-press text above to copy.', 'info');
-      }
+        showToast('Copied!', 'success');
+      } catch (_) {}
     });
     sheetRoot.querySelector('#share-cred-btn').addEventListener('click', async () => {
       if (navigator.share) {
@@ -965,7 +1488,7 @@
       }
       try {
         await navigator.clipboard.writeText(text);
-        showToast('Invite copied! Paste into WhatsApp or SMS.', 'success');
+        showToast('Copied!', 'success');
       } catch (_) {}
     });
   }
@@ -974,27 +1497,27 @@
     openSheet(`
       <div class="sheet-handle"></div>
       <div class="sheet-header">
-        <h3 class="sheet-title">Manage ${esc(member.name)}</h3>
+        <h3 class="sheet-title">${esc(t('manage_member'))}: ${esc(member.name)}</h3>
         <button class="sheet-close" data-close-sheet>${ICONS.close}</button>
       </div>
       <div id="edit-staff-error" class="form-error hidden"></div>
       <form id="edit-staff-form">
         <div class="field">
-          <label>Name</label>
+          <label>${esc(t('full_name'))}</label>
           <input name="name" value="${esc(member.name)}" required />
         </div>
         <div class="field">
-          <label>Mobile Number</label>
+          <label>${esc(t('mobile_number'))}</label>
           <input name="phone" type="tel" value="${esc(member.phone)}" required />
         </div>
         <div class="field">
-          <label>Reset PIN / Password <span style="font-weight:400;color:var(--slate-500);">(leave blank to keep)</span></label>
-          <input name="password" type="text" placeholder="Enter new PIN (min 4 chars)" />
+          <label>${esc(t('reset_pin_optional'))}</label>
+          <input name="password" type="text" />
         </div>
         <div class="button-stack">
-          <button type="submit" class="btn btn-primary btn-block">Save Changes</button>
+          <button type="submit" class="btn btn-primary btn-block">${esc(t('save_changes'))}</button>
           <button type="button" class="btn ${member.is_active ? 'btn-danger-soft' : 'btn-emerald'} btn-block" id="toggle-staff-active">
-            ${member.is_active ? 'Deactivate Member' : 'Reactivate Member'}
+            ${esc(member.is_active ? t('deactivate') : t('reactivate'))}
           </button>
         </div>
       </form>
@@ -1009,7 +1532,7 @@
       if (pw) body.password = pw;
       try {
         await api(`/api/staff/${member.id}`, { method: 'PATCH', body });
-        showToast('Member updated!', 'success');
+        showToast(t('synced'), 'success');
         closeSheet();
         await loadAllData();
       } catch (err) {
@@ -1024,7 +1547,6 @@
           method: 'PATCH',
           body: { is_active: !member.is_active },
         });
-        showToast(member.is_active ? 'Member deactivated' : 'Member reactivated', 'success');
         closeSheet();
         await loadAllData();
       } catch (err) {
@@ -1035,66 +1557,99 @@
 
   function openSettingsSheet() {
     const isOwner = state.user.role === 'owner';
+    const plat = getPlatform();
     openSheet(`
       <div class="sheet-handle"></div>
       <div class="sheet-header">
         <div>
-          <h3 class="sheet-title">Settings</h3>
-          <div style="font-size:13px;color:var(--slate-500);">${esc(state.user.name)} • ${isOwner ? 'Business Owner' : 'Sales Staff'}</div>
+          <h3 class="sheet-title">${esc(t('settings_title'))}</h3>
+          <div style="font-size:13px;color:var(--slate-500);">${esc(state.user.name)} • ${esc(isOwner ? t('business_owner') : t('sales_staff'))}</div>
         </div>
         <button class="sheet-close" data-close-sheet>${ICONS.close}</button>
       </div>
 
       <div class="detail-block">
-        <div class="detail-label">Phone Notifications & App</div>
+        <div class="detail-label">${esc(t('language_label'))}</div>
+        <div class="setting-row">
+          <div style="font-size:12.5px;color:var(--slate-600);">${esc(t('language_sub'))}</div>
+          <div style="display:flex;gap:6px;flex-shrink:0;">
+            <button class="btn ${getLang() === 'en' ? 'btn-primary' : 'btn-secondary'} btn-sm" id="set-lang-en">English</button>
+            <button class="btn ${getLang() === 'hi' ? 'btn-primary' : 'btn-secondary'} btn-sm" id="set-lang-hi">हिन्दी</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="detail-block">
+        <div class="detail-label">${esc(t('phone_notifs_section'))}</div>
         <div class="setting-row">
           <div>
-            <div style="font-weight:700;font-size:14px;">Push Notifications</div>
-            <div style="font-size:12px;color:var(--slate-500);">${state.pushSubscribed ? 'Active on this device' : 'Not yet enabled on this device'}</div>
+            <div style="font-weight:700;font-size:14px;">${esc(t('push_notifs_label'))}</div>
+            <div style="font-size:12px;color:var(--slate-500);">${esc(state.pushSubscribed ? t('push_active_sub') : t('push_inactive_sub'))}</div>
           </div>
           <button class="btn ${state.pushSubscribed ? 'btn-secondary' : 'btn-emerald'} btn-sm" id="set-push-btn">
-            ${state.pushSubscribed ? 'Send Test' : 'Enable'}
+            ${esc(state.pushSubscribed ? t('send_test') : t('enable'))}
           </button>
         </div>
         <div class="setting-row">
           <div>
-            <div style="font-weight:700;font-size:14px;">Install Android App</div>
-            <div style="font-size:12px;color:var(--slate-500);">${state.isStandalone ? 'Already installed on home screen' : 'No Play Store needed'}</div>
+            <div style="font-weight:700;font-size:14px;">${esc(t('install_app_label'))}</div>
+            <div style="font-size:12px;color:var(--slate-500);">${esc(plat.isStandalone ? t('installed_sub') : t('not_installed_sub'))}</div>
           </div>
-          <button class="btn btn-secondary btn-sm" id="set-install-btn">${state.isStandalone ? 'Guide' : 'Install'}</button>
+          <button class="btn btn-secondary btn-sm" id="set-install-btn">${esc(plat.isStandalone ? t('guide') : t('install'))}</button>
         </div>
       </div>
 
       ${
         isOwner
           ? `<form id="owner-settings-form" class="detail-block">
-              <div class="detail-label">Pipeline Configuration</div>
+              <div class="detail-label">${esc(t('pipeline_config'))}</div>
               <div class="field" style="margin-top:8px;">
-                <label>Business / App Name</label>
+                <label>${esc(t('biz_name'))}</label>
                 <input name="business_name" value="${esc(state.settings.business_name)}" required />
               </div>
               <div class="field">
-                <label>Auto-Reminder Interval (minutes)</label>
+                <label>${esc(t('reminder_interval_label'))}</label>
                 <input name="reminder_interval_minutes" type="number" min="1" max="10080" value="${esc(state.settings.reminder_interval_minutes)}" required />
-                <div class="field-help">Default is <strong>120 minutes (2 hours)</strong>. Reminders stop automatically once the salesperson taps Call Now.</div>
+                <div class="field-help">${esc(t('reminder_interval_help'))}</div>
               </div>
-              <button type="submit" class="btn btn-primary btn-block btn-sm">Save Settings</button>
+              <button type="submit" class="btn btn-primary btn-block btn-sm">${esc(t('save_settings'))}</button>
             </form>
-            <div class="info-note">
-              <strong>Call privacy note:</strong> Sales staff never see the customer's phone number inside KSR CRM or API responses. Tapping <em>Call Now</em> uses a short-lived server redirect to launch the Android dialer at zero telephony cost (note that Android's native dialer briefly displays the dialed number during the call).
+            <div class="detail-block">
+              <div class="detail-label">${esc(t('sms_gateway_label'))}</div>
+              <div style="font-size:12.5px;color:var(--slate-700);">
+                ${
+                  state.smsStatus && state.smsStatus.live
+                    ? `✅ ${esc(t('sms_live_sub'))} <strong>${esc(state.smsStatus.provider.toUpperCase())}</strong>`
+                    : `⚙️ ${esc(t('sms_dev_sub'))}`
+                }
+              </div>
             </div>
+            <div class="info-note">${esc(t('call_privacy_note'))}</div>
             <div class="button-row" style="margin-bottom:12px;">
-              <button class="btn btn-secondary btn-sm" id="set-run-reminders">Check Due Reminders</button>
-              <button class="btn btn-secondary btn-sm" id="set-load-sample">Load Sample Data</button>
+              <button class="btn btn-secondary btn-sm" id="set-run-reminders">${esc(t('check_reminders'))}</button>
+              <button class="btn btn-secondary btn-sm" id="set-load-sample">${esc(t('load_sample'))}</button>
             </div>`
           : ''
       }
 
       <div class="button-row">
-        <button class="btn btn-secondary" id="set-change-pin">Change PIN</button>
-        <button class="btn btn-danger-soft" id="set-logout-btn">Sign Out</button>
+        <button class="btn btn-secondary" id="set-change-pin">${esc(t('change_pin'))}</button>
+        <button class="btn btn-danger-soft" id="set-logout-btn">${esc(t('sign_out'))}</button>
       </div>
     `);
+
+    sheetRoot.querySelector('#set-lang-en').addEventListener('click', async () => {
+      setLang('en');
+      await api('/api/auth/language', { method: 'PATCH', body: { lang: 'en' } }).catch(() => {});
+      render();
+      openSettingsSheet();
+    });
+    sheetRoot.querySelector('#set-lang-hi').addEventListener('click', async () => {
+      setLang('hi');
+      await api('/api/auth/language', { method: 'PATCH', body: { lang: 'hi' } }).catch(() => {});
+      render();
+      openSettingsSheet();
+    });
 
     sheetRoot.querySelector('#set-push-btn').addEventListener('click', () => {
       if (state.pushSubscribed) sendTestPush();
@@ -1116,7 +1671,7 @@
               reminder_interval_minutes: parseInt(fd.get('reminder_interval_minutes'), 10),
             },
           });
-          showToast('Settings saved!', 'success');
+          showToast(t('synced'), 'success');
           closeSheet();
           await loadAllData();
         } catch (err) {
@@ -1127,12 +1682,7 @@
       sheetRoot.querySelector('#set-run-reminders').addEventListener('click', async () => {
         try {
           const res = await api('/api/reminders/run', { method: 'POST' });
-          showToast(
-            res.reminded > 0
-              ? `Sent ${res.reminded} reminder(s)!`
-              : 'No uncalled enquiries are overdue right now.',
-            'info'
-          );
+          showToast(`${res.reminded} reminder(s)`, 'info');
           await loadAllData();
         } catch (err) {
           showToast(err.message, 'error');
@@ -1142,12 +1692,7 @@
       sheetRoot.querySelector('#set-load-sample').addEventListener('click', async () => {
         try {
           const res = await api('/api/settings/load-sample', { method: 'POST' });
-          showToast(
-            res.seeded_enquiries > 0
-              ? `Added ${res.seeded_enquiries} sample enquiries & demo staff (PIN: 1234)!`
-              : 'Sample data already exists or pipeline is not empty.',
-            'success'
-          );
+          showToast(res.seeded_enquiries > 0 ? `+${res.seeded_enquiries}` : 'Already loaded', 'success');
           closeSheet();
           await loadAllData();
         } catch (err) {
@@ -1160,20 +1705,20 @@
       openSheet(`
         <div class="sheet-handle"></div>
         <div class="sheet-header">
-          <h3 class="sheet-title">Change PIN / Password</h3>
+          <h3 class="sheet-title">${esc(t('change_pin'))}</h3>
           <button class="sheet-close" data-close-sheet>${ICONS.close}</button>
         </div>
         <div id="pin-err" class="form-error hidden"></div>
         <form id="change-pin-form">
           <div class="field">
-            <label>Current PIN / Password</label>
+            <label>${esc(t('current_pin'))}</label>
             <input name="current_password" type="password" required />
           </div>
           <div class="field">
-            <label>New PIN / Password (min 4 chars)</label>
+            <label>${esc(t('new_pin_label'))}</label>
             <input name="new_password" type="password" minlength="4" required />
           </div>
-          <button type="submit" class="btn btn-primary btn-block">Update PIN</button>
+          <button type="submit" class="btn btn-primary btn-block">${esc(t('update_pin'))}</button>
         </form>
       `);
       sheetRoot.querySelector('#change-pin-form').addEventListener('submit', async (e) => {
@@ -1188,7 +1733,7 @@
               new_password: fd.get('new_password'),
             },
           });
-          showToast('PIN updated successfully!', 'success');
+          showToast(t('synced'), 'success');
           closeSheet();
         } catch (err) {
           errBox.textContent = err.message;
@@ -1202,6 +1747,7 @@
       stopPolling();
       closeSheet();
       state.user = null;
+      state.authView = 'login';
       state.enquiries = [];
       state.staff = [];
       state.notifications = [];
@@ -1215,17 +1761,20 @@
   // Rendering
   // ---------------------------------------------------------------------------
   function render() {
+    document.documentElement.lang = getLang();
+
     if (!state.user) {
-      if (state.boot && state.boot.needs_setup) {
-        renderSetupScreen();
-      } else {
-        renderLoginScreen();
-      }
+      if (state.authView === 'setup') renderSetupScreen();
+      else if (state.authView === '2fa') renderTwoFaScreen();
+      else if (state.authView === 'forgot_request') renderForgotPinRequestScreen();
+      else if (state.authView === 'forgot_reset') renderForgotPinResetScreen();
+      else renderLoginScreen();
       return;
     }
 
     document.title = state.settings.business_name || 'KSR CRM';
     const isOwner = state.user.role === 'owner';
+    const plat = getPlatform();
 
     const headerHtml = `
       <header class="app-header">
@@ -1235,39 +1784,39 @@
             <h1 class="header-title">${esc(state.settings.business_name || 'KSR CRM')}</h1>
             <div class="header-role">
               <span class="role-dot"></span>
-              <span>${esc(state.user.name)} • ${isOwner ? 'Owner' : 'Sales'}</span>
+              <span>${esc(state.user.name)} • ${esc(isOwner ? t('owner') : t('sales'))}</span>
             </div>
           </div>
         </div>
         <div class="header-actions">
-          <button class="icon-btn ${state.pushSubscribed ? 'push-on' : 'push-off'}" id="hdr-push-btn" title="${state.pushSubscribed ? 'Notifications active' : 'Enable notifications'}">
+          ${langToggleButtonHtml()}
+          <button class="icon-btn ${state.pushSubscribed ? 'push-on' : 'push-off'}" id="hdr-push-btn" title="${esc(t('push_notifs_label'))}">
             ${state.pushSubscribed ? ICONS.bell : ICONS.bellRing}
           </button>
-          <button class="icon-btn" id="hdr-refresh-btn" title="Refresh">${ICONS.refresh}</button>
-          <button class="icon-btn" id="hdr-settings-btn" title="Settings">${ICONS.settings}</button>
+          <button class="icon-btn" id="hdr-settings-btn" title="${esc(t('settings_title'))}">${ICONS.settings}</button>
         </div>
       </header>
     `;
 
     let bodyHtml = '';
-    if (!state.pushSubscribed && state.pushPermission !== 'unsupported') {
+    if (!state.pushSubscribed) {
       bodyHtml += `
         <div class="banner banner-amber">
           <div class="banner-content">
             ${ICONS.bellRing}
-            <span>${isOwner ? 'Enable alerts to know instantly when staff call customers.' : 'Enable alerts for new enquiries & 2-hour reminders.'}</span>
+            <span>${esc(isOwner ? t('push_banner_owner') : t('push_banner_sales'))}</span>
           </div>
-          <button class="banner-btn" id="banner-enable-push">Enable</button>
+          <button class="banner-btn" id="banner-enable-push">${esc(t('enable'))}</button>
         </div>
       `;
-    } else if (state.installPrompt && !state.isStandalone) {
+    } else if (!plat.isStandalone) {
       bodyHtml += `
         <div class="banner banner-slate">
           <div class="banner-content">
             ${ICONS.download}
-            <span>Install ${esc(state.settings.business_name)} on your Android home screen.</span>
+            <span>${esc(t('install_banner'))}</span>
           </div>
-          <button class="banner-btn" id="banner-install-app">Install</button>
+          <button class="banner-btn" id="banner-install-app">${esc(t('install'))}</button>
         </div>
       `;
     }
@@ -1284,49 +1833,64 @@
     }
 
     const navHtml = isOwner ? renderOwnerBottomNav() : renderSalesBottomNav();
-
     appEl.innerHTML = `${headerHtml}<main class="main-content">${bodyHtml}</main>${navHtml}`;
     bindAppEvents();
+  }
+
+  function authHeroHtml(subtitle) {
+    return `
+      <div class="auth-hero">
+        <div class="auth-top-bar">
+          <div class="brand-badge">${esc((state.settings.business_name || 'K').charAt(0).toUpperCase())}</div>
+          ${langToggleButtonHtml()}
+        </div>
+        <h1>${esc(state.settings.business_name || 'KSR CRM')}</h1>
+        <p>${esc(subtitle)}</p>
+      </div>
+    `;
+  }
+
+  function bindLangToggles() {
+    appEl.querySelectorAll('[data-toggle-lang]').forEach((btn) => {
+      btn.addEventListener('click', toggleLanguage);
+    });
   }
 
   function renderSetupScreen() {
     appEl.innerHTML = `
       <div class="auth-page">
-        <div class="auth-hero">
-          <div class="brand-badge">K</div>
-          <h1>Welcome to KSR CRM</h1>
-          <p>Create your business owner account to manage offline enquiries, assign sales staff, and track follow-up calls right from Android.</p>
-        </div>
+        ${authHeroHtml(t('welcome_sub'))}
         <div class="auth-card">
-          <h2>Set Up Owner Account</h2>
-          <p class="auth-subtitle">This takes 20 seconds. You can add sales staff right after.</p>
+          <h2>${esc(t('setup_heading'))}</h2>
+          <p class="auth-subtitle">${esc(t('setup_sub'))}</p>
           <div id="setup-error" class="form-error hidden"></div>
           <form id="setup-form">
             <div class="field">
-              <label for="setup-biz">Business Name</label>
-              <input id="setup-biz" name="business_name" value="KSR CRM" placeholder="e.g. KSR Enterprises" required />
+              <label for="setup-biz">${esc(t('biz_name'))}</label>
+              <input id="setup-biz" name="business_name" value="KSR CRM" required />
             </div>
             <div class="field">
-              <label for="setup-name">Your Full Name *</label>
-              <input id="setup-name" name="name" placeholder="e.g. Rajesh Kumar" required />
+              <label for="setup-name">${esc(t('full_name'))}</label>
+              <input id="setup-name" name="name" required />
             </div>
             <div class="field">
-              <label for="setup-phone">Your Mobile Number *</label>
-              <input id="setup-phone" name="phone" type="tel" inputmode="tel" placeholder="e.g. 9876543210" required />
+              <label for="setup-phone">${esc(t('mobile_number_req'))}</label>
+              <input id="setup-phone" name="phone" type="tel" inputmode="tel" placeholder="9876543210" required />
             </div>
             <div class="field">
-              <label for="setup-pin">Create PIN / Password *</label>
-              <input id="setup-pin" name="password" type="password" minlength="4" placeholder="At least 4 characters" required />
+              <label for="setup-pin">${esc(t('create_pin'))}</label>
+              <input id="setup-pin" name="password" type="password" minlength="4" required />
             </div>
             <label class="checkbox-row">
               <input type="checkbox" name="include_sample" checked />
-              <span>Include sample sales staff &amp; enquiries so I can test the pipeline immediately (demo staff PIN: <strong>1234</strong>).</span>
+              <span>${esc(t('include_sample'))}</span>
             </label>
-            <button type="submit" class="btn btn-emerald btn-block" id="setup-btn">Create Account &amp; Start</button>
+            <button type="submit" class="btn btn-emerald btn-block" id="setup-btn">${esc(t('create_account_start'))}</button>
           </form>
         </div>
       </div>
     `;
+    bindLangToggles();
 
     appEl.querySelector('#setup-form').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -1335,7 +1899,7 @@
       const btn = appEl.querySelector('#setup-btn');
       errBox.classList.add('hidden');
       btn.disabled = true;
-      btn.textContent = 'Setting up…';
+      btn.textContent = t('setting_up');
       try {
         const res = await api('/api/auth/setup', {
           method: 'POST',
@@ -1345,21 +1909,16 @@
             phone: fd.get('phone'),
             password: fd.get('password'),
             include_sample: fd.get('include_sample') === 'on',
+            lang: getLang(),
           },
         });
         state.boot.needs_setup = false;
-        state.user = res.user;
-        state.settings = res.settings || state.settings;
-        state.activeTab = 'pipeline';
-        await checkPushState();
-        await loadAllData();
-        startPolling();
-        showToast('Workspace ready! Welcome aboard.', 'success');
+        await onAuthenticated(res);
       } catch (err) {
         errBox.textContent = err.message;
         errBox.classList.remove('hidden');
         btn.disabled = false;
-        btn.textContent = 'Create Account & Start';
+        btn.textContent = t('create_account_start');
       }
     });
   }
@@ -1367,30 +1926,35 @@
   function renderLoginScreen() {
     appEl.innerHTML = `
       <div class="auth-page">
-        <div class="auth-hero">
-          <div class="brand-badge">${esc((state.settings.business_name || 'K').charAt(0).toUpperCase())}</div>
-          <h1>${esc(state.settings.business_name || 'KSR CRM')}</h1>
-          <p>Sign in with the mobile number and PIN registered for your business owner or sales staff account.</p>
-        </div>
+        ${authHeroHtml(t('signin_hero_sub'))}
         <div class="auth-card">
-          <h2>Sign In</h2>
-          <p class="auth-subtitle">Enter your registered mobile number &amp; PIN.</p>
+          <h2>${esc(t('signin_title'))}</h2>
+          <p class="auth-subtitle">${esc(t('signin_sub'))}</p>
           <div id="login-error" class="form-error hidden"></div>
           <form id="login-form">
             <div class="field">
-              <label for="login-phone">Mobile Number</label>
-              <input id="login-phone" name="phone" type="tel" inputmode="tel" autocomplete="username" placeholder="e.g. 9876543210" required />
+              <label for="login-phone">${esc(t('mobile_number'))}</label>
+              <input id="login-phone" name="phone" type="tel" inputmode="tel" autocomplete="username" placeholder="9876543210" required />
             </div>
             <div class="field">
-              <label for="login-pin">PIN / Password</label>
-              <input id="login-pin" name="password" type="password" autocomplete="current-password" placeholder="Enter your PIN" required />
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+                <label for="login-pin" style="margin:0;">${esc(t('pin_label'))}</label>
+                <button type="button" class="link-btn" id="goto-forgot-pin">${esc(t('forgot_pin_link'))}</button>
+              </div>
+              <input id="login-pin" name="password" type="password" autocomplete="current-password" required />
             </div>
-            <button type="submit" class="btn btn-primary btn-block" id="login-btn">Sign In</button>
+            <button type="submit" class="btn btn-primary btn-block" id="login-btn">${esc(t('signin_btn'))}</button>
           </form>
-          <p class="auth-hint">Sales staff? Ask your business owner if you need your login PIN reset.</p>
+          <p class="auth-hint">${esc(t('sales_pin_hint'))}</p>
         </div>
       </div>
     `;
+    bindLangToggles();
+
+    appEl.querySelector('#goto-forgot-pin').addEventListener('click', () => {
+      state.authView = 'forgot_request';
+      render();
+    });
 
     appEl.querySelector('#login-form').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -1399,28 +1963,247 @@
       const btn = appEl.querySelector('#login-btn');
       errBox.classList.add('hidden');
       btn.disabled = true;
-      btn.textContent = 'Signing in…';
+      btn.textContent = t('signing_in');
       try {
         const res = await api('/api/auth/login', {
           method: 'POST',
-          body: { phone: fd.get('phone'), password: fd.get('password') },
+          body: { phone: fd.get('phone'), password: fd.get('password'), lang: getLang() },
         });
-        state.user = res.user;
-        state.settings = res.settings || state.settings;
-        state.activeTab = state.user.role === 'owner' ? 'pipeline' : 'leads';
-        await checkPushState();
-        await loadAllData();
-        startPolling();
-        if (state.pendingDeepLinkId) {
-          const id = state.pendingDeepLinkId;
-          state.pendingDeepLinkId = null;
-          openEnquiryDetail(id);
+        if (res.requires_2fa) {
+          state.authChallenge = { ...res, phone: fd.get('phone') };
+          state.authView = '2fa';
+          render();
+          startResendTimer(res.resend_in || 30);
+        } else {
+          await onAuthenticated(res);
         }
       } catch (err) {
         errBox.textContent = err.message;
         errBox.classList.remove('hidden');
         btn.disabled = false;
-        btn.textContent = 'Sign In';
+        btn.textContent = t('signin_btn');
+      }
+    });
+  }
+
+  function renderTwoFaScreen() {
+    const ch = state.authChallenge || {};
+    appEl.innerHTML = `
+      <div class="auth-page">
+        ${authHeroHtml(t('signin_hero_sub'))}
+        <div class="auth-card">
+          <div class="twofa-pill">${ICONS.shield} ${esc(t('twofa_badge'))}</div>
+          <h2>${esc(t('twofa_title'))}</h2>
+          <p class="auth-subtitle">${esc(t('twofa_sub'))} <strong>${esc(ch.masked_phone || '')}</strong></p>
+          ${ch.dev_otp ? `<div class="dev-otp-box">${esc(t('dev_otp_note'))}<span class="dev-otp-code">${esc(ch.dev_otp)}</span></div>` : ''}
+          <div id="twofa-error" class="form-error hidden"></div>
+          <form id="twofa-form">
+            <div class="field">
+              <label for="twofa-code">${esc(t('otp_label'))}</label>
+              <input id="twofa-code" class="otp-input" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="••••••" required />
+            </div>
+            <button type="submit" class="btn btn-emerald btn-block" id="twofa-submit-btn">${esc(t('verify_signin_btn'))}</button>
+          </form>
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-top:16px;">
+            <button type="button" class="link-btn" id="back-login-btn">← ${esc(t('back_to_login'))}</button>
+            <button type="button" class="link-btn" id="resend-otp-btn" ${state.resendCountdown > 0 ? 'disabled' : ''}>
+              ${state.resendCountdown > 0 ? `${esc(t('resend_in'))} ${state.resendCountdown}s` : esc(t('resend_otp'))}
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+    bindLangToggles();
+    setTimeout(() => appEl.querySelector('#twofa-code')?.focus(), 80);
+
+    appEl.querySelector('#back-login-btn').addEventListener('click', () => {
+      clearInterval(state.resendTimer);
+      state.authChallenge = null;
+      state.authView = 'login';
+      render();
+    });
+
+    appEl.querySelector('#resend-otp-btn').addEventListener('click', async () => {
+      const errBox = appEl.querySelector('#twofa-error');
+      try {
+        const res = await api('/api/auth/resend-2fa', {
+          method: 'POST',
+          body: { challenge_token: ch.challenge_token, lang: getLang() },
+        });
+        state.authChallenge = { ...state.authChallenge, ...res };
+        render();
+        startResendTimer(res.resend_in || 30);
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.classList.remove('hidden');
+      }
+    });
+
+    appEl.querySelector('#twofa-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const errBox = appEl.querySelector('#twofa-error');
+      const btn = appEl.querySelector('#twofa-submit-btn');
+      const code = appEl.querySelector('#twofa-code').value.trim();
+      errBox.classList.add('hidden');
+      btn.disabled = true;
+      btn.textContent = t('verifying');
+      try {
+        const res = await api('/api/auth/verify-2fa', {
+          method: 'POST',
+          body: { challenge_token: ch.challenge_token, code },
+        });
+        await onAuthenticated(res);
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.classList.remove('hidden');
+        btn.disabled = false;
+        btn.textContent = t('verify_signin_btn');
+      }
+    });
+  }
+
+  function renderForgotPinRequestScreen() {
+    appEl.innerHTML = `
+      <div class="auth-page">
+        ${authHeroHtml(t('forgot_sub'))}
+        <div class="auth-card">
+          <div class="twofa-pill">${ICONS.shield} ${esc(t('owner'))}</div>
+          <h2>${esc(t('forgot_title'))}</h2>
+          <p class="auth-subtitle">${esc(t('forgot_sub'))}</p>
+          <div id="fp-req-error" class="form-error hidden"></div>
+          <form id="fp-req-form">
+            <div class="field">
+              <label for="fp-phone">${esc(t('mobile_number_req'))}</label>
+              <input id="fp-phone" name="phone" type="tel" inputmode="tel" placeholder="9876543210" required />
+            </div>
+            <button type="submit" class="btn btn-primary btn-block" id="fp-req-btn">${esc(t('send_reset_otp'))}</button>
+          </form>
+          <div style="text-align:center;margin-top:16px;">
+            <button type="button" class="link-btn" id="back-login-btn">← ${esc(t('back_to_login'))}</button>
+          </div>
+        </div>
+      </div>
+    `;
+    bindLangToggles();
+
+    appEl.querySelector('#back-login-btn').addEventListener('click', () => {
+      state.authView = 'login';
+      render();
+    });
+
+    appEl.querySelector('#fp-req-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const phone = appEl.querySelector('#fp-phone').value.trim();
+      const errBox = appEl.querySelector('#fp-req-error');
+      const btn = appEl.querySelector('#fp-req-btn');
+      errBox.classList.add('hidden');
+      btn.disabled = true;
+      btn.textContent = t('signing_in');
+      try {
+        const res = await api('/api/auth/forgot-pin/request', {
+          method: 'POST',
+          body: { phone, lang: getLang() },
+        });
+        state.authChallenge = { ...res, phone };
+        state.authView = 'forgot_reset';
+        render();
+        startResendTimer(res.resend_in || 30);
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.classList.remove('hidden');
+        btn.disabled = false;
+        btn.textContent = t('send_reset_otp');
+      }
+    });
+  }
+
+  function renderForgotPinResetScreen() {
+    const ch = state.authChallenge || {};
+    appEl.innerHTML = `
+      <div class="auth-page">
+        ${authHeroHtml(t('forgot_sub'))}
+        <div class="auth-card">
+          <div class="twofa-pill">${ICONS.shield} ${esc(t('reset_step2_title'))}</div>
+          <h2>${esc(t('twofa_title'))}</h2>
+          <p class="auth-subtitle">${esc(t('twofa_sub'))} <strong>${esc(ch.masked_phone || '')}</strong></p>
+          ${ch.dev_otp ? `<div class="dev-otp-box">${esc(t('dev_otp_note'))}<span class="dev-otp-code">${esc(ch.dev_otp)}</span></div>` : ''}
+          <div id="fp-reset-error" class="form-error hidden"></div>
+          <form id="fp-reset-form">
+            <div class="field">
+              <label for="fp-otp">${esc(t('otp_label'))}</label>
+              <input id="fp-otp" class="otp-input" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="••••••" required />
+            </div>
+            <div class="field">
+              <label for="fp-new-pin">${esc(t('new_pin_label'))}</label>
+              <input id="fp-new-pin" name="new_password" type="password" minlength="4" required />
+            </div>
+            <div class="field">
+              <label for="fp-confirm-pin">${esc(t('confirm_pin_label'))}</label>
+              <input id="fp-confirm-pin" name="confirm_password" type="password" minlength="4" required />
+            </div>
+            <button type="submit" class="btn btn-emerald btn-block" id="fp-reset-btn">${esc(t('reset_pin_btn'))}</button>
+          </form>
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-top:16px;">
+            <button type="button" class="link-btn" id="back-login-btn">← ${esc(t('back_to_login'))}</button>
+            <button type="button" class="link-btn" id="resend-otp-btn" ${state.resendCountdown > 0 ? 'disabled' : ''}>
+              ${state.resendCountdown > 0 ? `${esc(t('resend_in'))} ${state.resendCountdown}s` : esc(t('resend_otp'))}
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+    bindLangToggles();
+
+    appEl.querySelector('#back-login-btn').addEventListener('click', () => {
+      clearInterval(state.resendTimer);
+      state.authChallenge = null;
+      state.authView = 'login';
+      render();
+    });
+
+    appEl.querySelector('#resend-otp-btn').addEventListener('click', async () => {
+      const errBox = appEl.querySelector('#fp-reset-error');
+      try {
+        const res = await api('/api/auth/forgot-pin/resend', {
+          method: 'POST',
+          body: { challenge_token: ch.challenge_token, lang: getLang() },
+        });
+        state.authChallenge = { ...state.authChallenge, ...res };
+        render();
+        startResendTimer(res.resend_in || 30);
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.classList.remove('hidden');
+      }
+    });
+
+    appEl.querySelector('#fp-reset-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const errBox = appEl.querySelector('#fp-reset-error');
+      const btn = appEl.querySelector('#fp-reset-btn');
+      const newPw = String(fd.get('new_password') || '').trim();
+      const confPw = String(fd.get('confirm_password') || '').trim();
+      if (newPw !== confPw) {
+        errBox.textContent = t('pin_mismatch');
+        errBox.classList.remove('hidden');
+        return;
+      }
+      errBox.classList.add('hidden');
+      btn.disabled = true;
+      btn.textContent = t('verifying');
+      try {
+        const res = await api('/api/auth/forgot-pin/reset', {
+          method: 'POST',
+          body: { challenge_token: ch.challenge_token, code: fd.get('code'), new_password: newPw },
+        });
+        showToast(t('pin_reset_success'), 'success');
+        await onAuthenticated(res);
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.classList.remove('hidden');
+        btn.disabled = false;
+        btn.textContent = t('reset_pin_btn');
       }
     });
   }
@@ -1439,36 +2222,36 @@
         ? `<div class="card-list">${state.enquiries.map((e) => renderEnquiryCard(e, true)).join('')}</div>`
         : `<div class="empty-state">
              <div class="empty-icon">${ICONS.inbox}</div>
-             <h3>No enquiries found</h3>
-             <p>${state.searchQuery || state.filterStatus !== 'all' || state.filterStaff ? 'Try clearing your filters or search.' : 'Tap New below to log your first offline customer enquiry.'}</p>
-             <button class="btn btn-emerald btn-sm" data-goto-tab="create">${ICONS.plus} Create Enquiry</button>
+             <h3>${esc(t('no_enquiries_title'))}</h3>
+             <p>${esc(state.searchQuery || state.filterStatus !== 'all' || state.filterStaff ? t('no_enquiries_filter') : t('no_enquiries_owner'))}</p>
+             <button class="btn btn-emerald btn-sm" data-goto-tab="create">${ICONS.plus} ${esc(t('create_enquiry_btn'))}</button>
            </div>`;
 
     return `
       <div class="kpi-grid">
         <button class="kpi-card ${state.filterStatus === 'all' ? 'active' : ''}" data-filter-status="all">
           <div class="kpi-value">${c.total}</div>
-          <div class="kpi-label">Total</div>
+          <div class="kpi-label">${esc(t('kpi_total'))}</div>
         </button>
         <button class="kpi-card ${state.filterStatus === 'pending' ? 'active' : ''}" data-filter-status="pending">
           <div class="kpi-value pending">${c.pending}</div>
-          <div class="kpi-label">Pending</div>
+          <div class="kpi-label">${esc(t('kpi_pending'))}</div>
         </button>
         <button class="kpi-card ${state.filterStatus === 'contacted' ? 'active' : ''}" data-filter-status="contacted">
           <div class="kpi-value contacted">${c.contacted}</div>
-          <div class="kpi-label">Called</div>
+          <div class="kpi-label">${esc(t('kpi_called'))}</div>
         </button>
         <button class="kpi-card ${state.filterStatus === 'completed' ? 'active' : ''}" data-filter-status="completed">
           <div class="kpi-value completed">${c.completed}</div>
-          <div class="kpi-label">Done</div>
+          <div class="kpi-label">${esc(t('kpi_done'))}</div>
         </button>
       </div>
 
       ${
         c.overdue > 0
           ? `<div class="banner banner-rose">
-               <div class="banner-content">${ICONS.alert}<span><strong>${c.overdue}</strong> uncalled ${c.overdue === 1 ? 'enquiry has' : 'enquiries have'} triggered follow-up reminders.</span></div>
-               <button class="banner-btn" style="background:var(--rose-600);color:#fff;" data-filter-status="pending">View</button>
+               <div class="banner-content">${ICONS.alert}<span><strong>${c.overdue}</strong> ${esc(t('overdue_banner_owner'))}</span></div>
+               <button class="banner-btn" style="background:var(--rose-600);color:#fff;" data-filter-status="pending">${esc(t('view'))}</button>
              </div>`
           : ''
       }
@@ -1476,11 +2259,11 @@
       <div class="search-row">
         <div class="search-box">
           ${ICONS.search}
-          <input id="pipeline-search" type="search" placeholder="Search name, product, phone…" value="${esc(state.searchQuery)}" />
+          <input id="pipeline-search" type="search" placeholder="${esc(t('search_owner'))}" value="${esc(state.searchQuery)}" />
         </div>
         <select id="pipeline-staff-filter" class="staff-select-inline" aria-label="Filter by staff">
-          <option value="">All Staff</option>
-          <option value="unassigned" ${state.filterStaff === 'unassigned' ? 'selected' : ''}>Unassigned</option>
+          <option value="">${esc(t('all_staff'))}</option>
+          <option value="unassigned" ${state.filterStaff === 'unassigned' ? 'selected' : ''}>${esc(t('unassigned'))}</option>
           ${staffOpts}
         </select>
       </div>
@@ -1497,7 +2280,7 @@
     const headerBanner =
       !isCompletedView && overdueCount > 0
         ? `<div class="banner banner-rose">
-             <div class="banner-content">${ICONS.alert}<span><strong>${overdueCount} overdue ${overdueCount === 1 ? 'lead' : 'leads'}!</strong> Tap Call Now to stop reminders.</span></div>
+             <div class="banner-content">${ICONS.alert}<span><strong>${overdueCount}</strong> ${esc(t('overdue_banner_sales'))}</span></div>
            </div>`
         : '';
 
@@ -1505,20 +2288,20 @@
       ? `<div class="kpi-grid" style="grid-template-columns:repeat(3,1fr);">
            <div class="kpi-card">
              <div class="kpi-value pending">${state.meta.counts.pending}</div>
-             <div class="kpi-label">Call Pending</div>
+             <div class="kpi-label">${esc(t('kpi_call_pending'))}</div>
            </div>
            <div class="kpi-card">
              <div class="kpi-value contacted">${state.meta.counts.contacted}</div>
-             <div class="kpi-label">In Follow-up</div>
+             <div class="kpi-label">${esc(t('kpi_in_followup'))}</div>
            </div>
            <div class="kpi-card">
              <div class="kpi-value completed">${state.meta.counts.completed}</div>
-             <div class="kpi-label">Completed</div>
+             <div class="kpi-label">${esc(t('kpi_completed'))}</div>
            </div>
          </div>`
       : `<div>
-           <h2 class="section-title">Completed Calls</h2>
-           <p class="section-sub" style="margin-bottom:4px;">Your finished customer enquiries and saved notes.</p>
+           <h2 class="section-title">${esc(t('completed_calls_title'))}</h2>
+           <p class="section-sub" style="margin-bottom:4px;">${esc(t('completed_calls_sub'))}</p>
          </div>`;
 
     const cardsHtml =
@@ -1526,8 +2309,8 @@
         ? `<div class="card-list">${state.enquiries.map((e) => renderEnquiryCard(e, false)).join('')}</div>`
         : `<div class="empty-state">
              <div class="empty-icon">${isCompletedView ? ICONS.checkCircle : ICONS.inbox}</div>
-             <h3>${isCompletedView ? 'No completed calls yet' : 'All caught up!'}</h3>
-             <p>${isCompletedView ? 'Calls you finish with notes will appear here.' : 'You have no pending customer enquiries assigned right now.'}</p>
+             <h3>${esc(isCompletedView ? t('no_completed_title') : t('all_caught_up'))}</h3>
+             <p>${esc(isCompletedView ? t('no_completed_sub') : t('all_caught_up_sub'))}</p>
            </div>`;
 
     return `
@@ -1535,7 +2318,7 @@
       ${headerBanner}
       <div class="search-box">
         ${ICONS.search}
-        <input id="pipeline-search" type="search" placeholder="Search customer or product…" value="${esc(state.searchQuery)}" />
+        <input id="pipeline-search" type="search" placeholder="${esc(t('search_sales'))}" value="${esc(state.searchQuery)}" />
       </div>
       ${cardsHtml}
     `;
@@ -1545,26 +2328,31 @@
     const isOverdue = e.status === 'pending' && e.reminder_count > 0;
     const statusClass = isOverdue ? 'overdue' : e.status;
     const statusLabel = isOverdue
-      ? 'Overdue'
+      ? t('status_overdue')
       : e.status === 'pending'
-      ? 'Pending'
+      ? t('status_pending')
       : e.status === 'contacted'
-      ? 'Contacted'
-      : 'Completed';
+      ? t('status_contacted')
+      : t('status_completed');
 
     const phoneMeta = isOwner
       ? `<span class="meta-item phone-owner">${ICONS.phone} ${esc(e.customer_phone)}</span>`
-      : `<span class="meta-item phone-protected">${ICONS.lock} Number hidden</span>`;
+      : `<span class="meta-item phone-protected">${ICONS.lock} ${esc(t('number_hidden'))}</span>`;
 
     const assignedMeta = isOwner
       ? e.assigned_to_name
         ? `<span class="meta-item">${ICONS.user} ${esc(e.assigned_to_name)}</span>`
-        : `<span class="meta-item unassigned-tag">Unassigned</span>`
+        : `<span class="meta-item unassigned-tag">${esc(t('unassigned'))}</span>`
       : '';
 
     const reminderMeta =
       e.status === 'pending' && e.reminder_count > 0
-        ? `<span class="meta-item reminder-tag">${e.reminder_count} reminder${e.reminder_count > 1 ? 's' : ''}</span>`
+        ? `<span class="meta-item reminder-tag">${e.reminder_count} ${esc(t('reminders'))}</span>`
+        : '';
+
+    const photoMeta =
+      e.image_count > 0
+        ? `<span class="photo-count-badge">${ICONS.image} ${e.image_count}</span>`
         : '';
 
     const timeMeta =
@@ -1572,28 +2360,27 @@
         ? `<span class="meta-item">${ICONS.clock} ${esc(formatCountdown(e.next_reminder_at))}</span>`
         : `<span class="meta-item">${ICONS.clock} ${esc(timeAgo(e.updated_at || e.created_at))}</span>`;
 
-    const notesBlock =
-      e.completion_notes
-        ? `<div class="card-notes-preview"><strong>Notes:</strong> ${esc(e.completion_notes)}</div>`
-        : '';
+    const notesBlock = e.completion_notes
+      ? `<div class="card-notes-preview"><strong>${esc(t('notes_label'))}</strong> ${esc(e.completion_notes)}</div>`
+      : '';
 
     let actionsHtml = '';
     if (!isOwner && e.status !== 'completed') {
       actionsHtml = `
         <div class="card-actions">
           <button class="btn btn-call" data-call-id="${e.id}">
-            ${ICONS.phone} ${e.call_count > 0 ? 'Call Again' : 'Call Now'}
+            ${ICONS.phone} ${esc(e.call_count > 0 ? t('call_again') : t('call_now'))}
           </button>
           <button class="btn btn-secondary" data-complete-id="${e.id}">
-            ${ICONS.check} Complete
+            ${ICONS.check} ${esc(t('complete'))}
           </button>
         </div>
       `;
     } else if (isOwner && e.status === 'pending' && e.assigned_to) {
       actionsHtml = `
         <div class="card-actions">
-          <button class="btn btn-secondary btn-sm" style="flex:1;" data-open-id="${e.id}">View Details</button>
-          <button class="btn btn-amber btn-sm" data-quick-remind="${e.id}">${ICONS.bellRing} Remind</button>
+          <button class="btn btn-secondary btn-sm" style="flex:1;" data-open-id="${e.id}">${esc(t('view_details'))}</button>
+          <button class="btn btn-amber btn-sm" data-quick-remind="${e.id}">${ICONS.bellRing} ${esc(t('remind'))}</button>
         </div>
       `;
     }
@@ -1614,9 +2401,10 @@
         <div class="card-meta-row card-clickable" data-open-id="${e.id}">
           ${phoneMeta}
           ${assignedMeta}
+          ${photoMeta}
           ${reminderMeta}
           ${timeMeta}
-          ${e.call_count > 0 ? `<span class="meta-item">• ${e.call_count} call${e.call_count > 1 ? 's' : ''}</span>` : ''}
+          ${e.call_count > 0 ? `<span class="meta-item">• ${e.call_count} ${esc(t('calls'))}</span>` : ''}
         </div>
         ${actionsHtml}
       </article>
@@ -1631,41 +2419,46 @@
 
     return `
       <div class="form-card">
-        <h2 class="section-title">New Customer Enquiry</h2>
-        <p class="section-sub">Log an offline lead and assign it. Your sales member gets notified immediately without seeing the phone number.</p>
+        <h2 class="section-title">${esc(t('new_enquiry_title'))}</h2>
+        <p class="section-sub">${esc(t('new_enquiry_sub'))}</p>
         <div id="create-eq-error" class="form-error hidden"></div>
         <form id="create-eq-form">
           <div class="field">
-            <label for="eq-name">Customer Name *</label>
-            <input id="eq-name" name="customer_name" placeholder="e.g. Suresh Gupta" required />
+            <label for="eq-name">${esc(t('customer_name_label'))}</label>
+            <input id="eq-name" name="customer_name" required />
           </div>
           <div class="field">
-            <label for="eq-phone">Customer Phone Number *</label>
-            <input id="eq-phone" name="customer_phone" type="tel" inputmode="tel" placeholder="e.g. +91 9876543210" required />
-            <div class="field-help">${ICONS.lock} Hidden from sales staff inside the app — they only see a Call Now button.</div>
+            <label for="eq-phone">${esc(t('customer_phone_label'))}</label>
+            <input id="eq-phone" name="customer_phone" type="tel" inputmode="tel" placeholder="+91 9876543210" required />
+            <div class="field-help">${ICONS.lock} ${esc(t('customer_phone_help'))}</div>
           </div>
           <div class="field">
-            <label for="eq-product">Product Name *</label>
-            <input id="eq-product" name="product_name" list="product-suggestions" placeholder="e.g. Industrial RO Plant 1000 LPH" required />
+            <label for="eq-product">${esc(t('product_name_label'))}</label>
+            <input id="eq-product" name="product_name" list="product-suggestions" required />
             <datalist id="product-suggestions">${productOptions}</datalist>
           </div>
           <div class="field">
-            <label for="eq-desc">Enquiry Description</label>
-            <textarea id="eq-desc" name="description" placeholder="Source (walk-in/referral/phone), quantity, urgency, location, or any context…"></textarea>
+            <label for="eq-desc">${esc(t('enquiry_desc_input'))}</label>
+            <textarea id="eq-desc" name="description" placeholder="${esc(t('enquiry_desc_ph'))}"></textarea>
           </div>
           <div class="field">
-            <label for="eq-staff">Assign to Sales Member</label>
+            <label>${esc(t('enquiry_photos'))}</label>
+            <label class="img-picker-btn" for="create-eq-img-input">
+              ${ICONS.camera} <span>${esc(t('add_photos'))}</span>
+            </label>
+            <input id="create-eq-img-input" type="file" accept="image/*" multiple class="sr-only" />
+            <div class="field-help">${esc(t('upload_photos_hint'))}</div>
+            <div id="create-thumbs-wrap">${renderDraftThumbs(state.createDraftFiles, 'create')}</div>
+          </div>
+          <div class="field">
+            <label for="eq-staff">${esc(t('assign_to_label'))}</label>
             <select id="eq-staff" name="assigned_to">
-              <option value="">— Assign later (Unassigned) —</option>
+              <option value="">${esc(t('assign_later'))}</option>
               ${activeStaff.map((s) => `<option value="${s.id}">${esc(s.name)} (${esc(s.phone)})</option>`).join('')}
             </select>
-            ${
-              activeStaff.length === 0
-                ? `<div class="field-help">No active sales staff yet. <button type="button" style="color:var(--blue-600);font-weight:700;text-decoration:underline;" data-goto-tab="team">Add a member first</button>.</div>`
-                : `<div class="field-help">If not called, automatic reminders repeat every <strong>${esc(formatIntervalLabel(state.settings.reminder_interval_minutes))}</strong>.</div>`
-            }
+            <div class="field-help">${esc(t('auto_remind_help'))} <strong>${esc(formatIntervalLabel(state.settings.reminder_interval_minutes))}</strong>.</div>
           </div>
-          <button type="submit" class="btn btn-emerald btn-block" id="create-eq-btn">${ICONS.plus} Create &amp; Assign Enquiry</button>
+          <button type="submit" class="btn btn-emerald btn-block" id="create-eq-btn">${ICONS.plus} ${esc(t('create_assign_btn'))}</button>
         </form>
       </div>
     `;
@@ -1683,24 +2476,24 @@
                   <div class="staff-identity">
                     <div class="avatar ${m.is_active ? '' : 'inactive'}">${esc(m.name.charAt(0).toUpperCase())}</div>
                     <div>
-                      <div class="staff-name">${esc(m.name)} ${m.is_active ? '' : '<span class="status-pill pending" style="margin-left:4px;">Inactive</span>'}</div>
+                      <div class="staff-name">${esc(m.name)} ${m.is_active ? '' : `<span class="status-pill pending" style="margin-left:4px;">${esc(t('inactive'))}</span>`}</div>
                       <div class="staff-phone">${esc(m.phone)}</div>
                     </div>
                   </div>
-                  <button class="btn btn-secondary btn-sm" data-manage-staff="${m.id}">Manage</button>
+                  <button class="btn btn-secondary btn-sm" data-manage-staff="${m.id}">${esc(t('manage'))}</button>
                 </div>
                 <div class="staff-stats">
                   <div>
                     <div class="staff-stat-num" style="color:var(--amber-600);">${m.stats.pending}</div>
-                    <div class="staff-stat-label">Pending</div>
+                    <div class="staff-stat-label">${esc(t('kpi_pending'))}</div>
                   </div>
                   <div>
                     <div class="staff-stat-num" style="color:var(--blue-600);">${m.stats.contacted}</div>
-                    <div class="staff-stat-label">Called</div>
+                    <div class="staff-stat-label">${esc(t('kpi_called'))}</div>
                   </div>
                   <div>
                     <div class="staff-stat-num" style="color:var(--emerald-600);">${m.stats.completed}</div>
-                    <div class="staff-stat-label">Completed</div>
+                    <div class="staff-stat-label">${esc(t('kpi_completed'))}</div>
                   </div>
                 </div>
               </div>`
@@ -1709,17 +2502,17 @@
           </div>`
         : `<div class="empty-state">
              <div class="empty-icon">${ICONS.users}</div>
-             <h3>No sales members yet</h3>
-             <p>Add your first sales staff member to start assigning customer enquiries.</p>
+             <h3>${esc(t('no_staff_title'))}</h3>
+             <p>${esc(t('no_staff_sub'))}</p>
            </div>`;
 
     return `
       <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
         <div>
-          <h2 class="section-title">Sales Team</h2>
-          <p class="section-sub" style="margin-bottom:0;">${state.staff.filter((s) => s.is_active).length} active member(s)</p>
+          <h2 class="section-title">${esc(t('sales_team'))}</h2>
+          <p class="section-sub" style="margin-bottom:0;">${state.staff.filter((s) => s.is_active).length} ${esc(t('active_members'))}</p>
         </div>
-        <button class="btn btn-emerald btn-sm" id="add-staff-btn">${ICONS.plus} Add Member</button>
+        <button class="btn btn-emerald btn-sm" id="add-staff-btn">${ICONS.plus} ${esc(t('add_member'))}</button>
       </div>
       ${cards}
     `;
@@ -1752,19 +2545,19 @@
           </div>`
         : `<div class="empty-state">
              <div class="empty-icon">${ICONS.bell}</div>
-             <h3>No alerts yet</h3>
-             <p>${state.user.role === 'owner' ? 'You will be notified here whenever staff call customers or complete enquiries.' : 'New enquiry assignments and 2-hour reminders will appear here.'}</p>
+             <h3>${esc(t('no_alerts_title'))}</h3>
+             <p>${esc(state.user.role === 'owner' ? t('no_alerts_owner') : t('no_alerts_sales'))}</p>
            </div>`;
 
     return `
       <div class="notif-header-bar">
         <div>
-          <h2 class="section-title">Alerts</h2>
-          <p class="section-sub" style="margin-bottom:0;">${state.unreadCount} unread</p>
+          <h2 class="section-title">${esc(t('alerts_title'))}</h2>
+          <p class="section-sub" style="margin-bottom:0;">${state.unreadCount} ${esc(t('unread'))}</p>
         </div>
         ${
           state.unreadCount > 0
-            ? `<button class="btn btn-secondary btn-sm" id="mark-all-read-btn">Mark all read</button>`
+            ? `<button class="btn btn-secondary btn-sm" id="mark-all-read-btn">${esc(t('mark_all_read'))}</button>`
             : ''
         }
       </div>
@@ -1773,46 +2566,52 @@
   }
 
   function renderOwnerBottomNav() {
-    const badge = state.unreadCount > 0 ? `<span class="badge-dot" data-alerts-badge>${state.unreadCount > 99 ? '99+' : state.unreadCount}</span>` : `<span class="badge-dot hidden" data-alerts-badge>0</span>`;
+    const badge = state.unreadCount > 0
+      ? `<span class="badge-dot" data-alerts-badge>${state.unreadCount > 99 ? '99+' : state.unreadCount}</span>`
+      : `<span class="badge-dot hidden" data-alerts-badge>0</span>`;
     return `
       <nav class="bottom-nav" aria-label="Main navigation">
         <button class="nav-item ${state.activeTab === 'pipeline' ? 'active' : ''}" data-tab="pipeline">
           <div class="nav-icon-wrap">${ICONS.pipeline}</div>
-          <span>Pipeline</span>
+          <span>${esc(t('nav_pipeline'))}</span>
         </button>
         <button class="nav-item nav-create ${state.activeTab === 'create' ? 'active' : ''}" data-tab="create">
           <div class="nav-icon-wrap">${ICONS.plus}</div>
-          <span>New</span>
+          <span>${esc(t('nav_new'))}</span>
         </button>
         <button class="nav-item ${state.activeTab === 'team' ? 'active' : ''}" data-tab="team">
           <div class="nav-icon-wrap">${ICONS.users}</div>
-          <span>Team</span>
+          <span>${esc(t('nav_team'))}</span>
         </button>
         <button class="nav-item ${state.activeTab === 'alerts' ? 'active' : ''}" data-tab="alerts">
           <div class="nav-icon-wrap">${ICONS.bell}${badge}</div>
-          <span>Alerts</span>
+          <span>${esc(t('nav_alerts'))}</span>
         </button>
       </nav>
     `;
   }
 
   function renderSalesBottomNav() {
-    const badge = state.unreadCount > 0 ? `<span class="badge-dot" data-alerts-badge>${state.unreadCount > 99 ? '99+' : state.unreadCount}</span>` : `<span class="badge-dot hidden" data-alerts-badge>0</span>`;
+    const badge = state.unreadCount > 0
+      ? `<span class="badge-dot" data-alerts-badge>${state.unreadCount > 99 ? '99+' : state.unreadCount}</span>`
+      : `<span class="badge-dot hidden" data-alerts-badge>0</span>`;
     const activeCount = state.meta.counts.pending + state.meta.counts.contacted;
-    const leadBadge = activeCount > 0 ? `<span class="badge-dot" style="background:var(--amber-600);">${activeCount > 99 ? '99+' : activeCount}</span>` : '';
+    const leadBadge = activeCount > 0
+      ? `<span class="badge-dot" style="background:var(--amber-600);">${activeCount > 99 ? '99+' : activeCount}</span>`
+      : '';
     return `
       <nav class="bottom-nav" aria-label="Main navigation">
         <button class="nav-item ${state.activeTab === 'leads' ? 'active' : ''}" data-tab="leads">
           <div class="nav-icon-wrap">${ICONS.phone}${leadBadge}</div>
-          <span>My Leads</span>
+          <span>${esc(t('nav_my_leads'))}</span>
         </button>
         <button class="nav-item ${state.activeTab === 'completed' ? 'active' : ''}" data-tab="completed">
           <div class="nav-icon-wrap">${ICONS.checkCircle}</div>
-          <span>Completed</span>
+          <span>${esc(t('nav_completed'))}</span>
         </button>
         <button class="nav-item ${state.activeTab === 'alerts' ? 'active' : ''}" data-tab="alerts">
           <div class="nav-icon-wrap">${ICONS.bell}${badge}</div>
-          <span>Alerts</span>
+          <span>${esc(t('nav_alerts'))}</span>
         </button>
       </nav>
     `;
@@ -1824,20 +2623,17 @@
   let searchDebounce = null;
 
   function bindAppEvents() {
+    bindLangToggles();
+
     appEl.querySelector('#hdr-push-btn')?.addEventListener('click', () => {
       if (state.pushSubscribed) sendTestPush();
       else enablePushNotifications();
-    });
-    appEl.querySelector('#hdr-refresh-btn')?.addEventListener('click', async () => {
-      await loadAllData();
-      showToast('Synced', 'info');
     });
     appEl.querySelector('#hdr-settings-btn')?.addEventListener('click', openSettingsSheet);
 
     appEl.querySelector('#banner-enable-push')?.addEventListener('click', () => enablePushNotifications());
     appEl.querySelector('#banner-install-app')?.addEventListener('click', triggerInstall);
 
-    // Bottom navigation tabs
     appEl.querySelectorAll('[data-tab]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const next = btn.dataset.tab;
@@ -1859,7 +2655,6 @@
       });
     });
 
-    // KPI status filters
     appEl.querySelectorAll('[data-filter-status]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         state.filterStatus = btn.dataset.filterStatus;
@@ -1867,13 +2662,11 @@
       });
     });
 
-    // Staff filter
     appEl.querySelector('#pipeline-staff-filter')?.addEventListener('change', async (e) => {
       state.filterStaff = e.target.value;
       await loadAllData();
     });
 
-    // Search
     const searchInput = appEl.querySelector('#pipeline-search');
     if (searchInput) {
       searchInput.addEventListener('input', (e) => {
@@ -1893,7 +2686,6 @@
       });
     }
 
-    // Enquiry card actions
     appEl.querySelectorAll('[data-open-id]').forEach((el) => {
       el.addEventListener('click', () => openEnquiryDetail(parseInt(el.dataset.openId, 10)));
     });
@@ -1914,11 +2706,10 @@
     appEl.querySelectorAll('[data-quick-remind]').forEach((btn) => {
       btn.addEventListener('click', async (e) => {
         e.stopPropagation();
-        const id = parseInt(btn.dataset.quickRemind, 10);
         btn.disabled = true;
         try {
-          await api(`/api/enquiries/${id}/remind`, { method: 'POST' });
-          showToast('Reminder sent!', 'success');
+          await api(`/api/enquiries/${parseInt(btn.dataset.quickRemind, 10)}/remind`, { method: 'POST' });
+          showToast(t('synced'), 'success');
           await loadAllData();
         } catch (err) {
           showToast(err.message, 'error');
@@ -1927,7 +2718,27 @@
       });
     });
 
-    // Create Enquiry form
+    // Create Enquiry form + draft multi-image picker
+    const bindCreateThumbs = () => {
+      const wrap = appEl.querySelector('#create-thumbs-wrap');
+      if (!wrap) return;
+      wrap.innerHTML = renderDraftThumbs(state.createDraftFiles, 'create');
+      wrap.querySelectorAll('[data-remove-draft]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          state.createDraftFiles.splice(parseInt(btn.dataset.removeDraft.split(':')[1], 10), 1);
+          bindCreateThumbs();
+        });
+      });
+    };
+    appEl.querySelector('#create-eq-img-input')?.addEventListener('change', (e) => {
+      for (const f of Array.from(e.target.files || [])) {
+        if (state.createDraftFiles.length < 10) state.createDraftFiles.push(f);
+      }
+      e.target.value = '';
+      bindCreateThumbs();
+    });
+    bindCreateThumbs();
+
     const createForm = appEl.querySelector('#create-eq-form');
     if (createForm) {
       createForm.addEventListener('submit', async (e) => {
@@ -1937,10 +2748,10 @@
         const btn = appEl.querySelector('#create-eq-btn');
         errBox.classList.add('hidden');
         btn.disabled = true;
-        btn.textContent = 'Creating…';
+        btn.textContent = t('creating');
         try {
           const assignedVal = fd.get('assigned_to');
-          await api('/api/enquiries', {
+          const created = await api('/api/enquiries', {
             method: 'POST',
             body: {
               customer_name: fd.get('customer_name'),
@@ -1950,7 +2761,12 @@
               assigned_to: assignedVal ? parseInt(assignedVal, 10) : null,
             },
           });
-          showToast(assignedVal ? 'Enquiry created & salesperson notified!' : 'Enquiry saved!', 'success');
+          if (state.createDraftFiles.length > 0) {
+            btn.textContent = t('uploading_photos');
+            await uploadEnquiryImages(created.id, 'enquiry', state.createDraftFiles);
+            state.createDraftFiles = [];
+          }
+          showToast(t('synced'), 'success');
           state.activeTab = 'pipeline';
           state.filterStatus = 'all';
           await loadAllData();
@@ -1958,22 +2774,19 @@
           errBox.textContent = err.message;
           errBox.classList.remove('hidden');
           btn.disabled = false;
-          btn.innerHTML = `${ICONS.plus} Create &amp; Assign Enquiry`;
+          btn.innerHTML = `${ICONS.plus} ${esc(t('create_assign_btn'))}`;
         }
       });
     }
 
-    // Team tab
     appEl.querySelector('#add-staff-btn')?.addEventListener('click', openAddStaffSheet);
     appEl.querySelectorAll('[data-manage-staff]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        const id = parseInt(btn.dataset.manageStaff, 10);
-        const m = state.staff.find((x) => x.id === id);
+        const m = state.staff.find((x) => x.id === parseInt(btn.dataset.manageStaff, 10));
         if (m) openEditStaffSheet(m);
       });
     });
 
-    // Alerts tab
     appEl.querySelector('#mark-all-read-btn')?.addEventListener('click', async () => {
       await api('/api/notifications/read-all', { method: 'POST' });
       await loadAllData();
@@ -1984,12 +2797,23 @@
         const eqId = parseInt(el.dataset.notifEq, 10);
         await api(`/api/notifications/${notifId}/read`, { method: 'POST' }).catch(() => {});
         await loadAllData();
-        if (!Number.isNaN(eqId) && eqId > 0) {
-          openEnquiryDetail(eqId);
-        }
+        if (!Number.isNaN(eqId) && eqId > 0) openEnquiryDetail(eqId);
       });
     });
   }
+
+  // Keyboard support for Lightbox (Escape, Left, Right)
+  document.addEventListener('keydown', (e) => {
+    if (!state.lightbox) return;
+    if (e.key === 'Escape') closeLightbox();
+    else if (e.key === 'ArrowLeft' && state.lightbox.images.length > 1) {
+      state.lightbox.index = (state.lightbox.index - 1 + state.lightbox.images.length) % state.lightbox.images.length;
+      renderLightbox();
+    } else if (e.key === 'ArrowRight' && state.lightbox.images.length > 1) {
+      state.lightbox.index = (state.lightbox.index + 1) % state.lightbox.images.length;
+      renderLightbox();
+    }
+  });
 
   boot();
 })();

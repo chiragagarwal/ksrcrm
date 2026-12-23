@@ -4,10 +4,20 @@ const { nowIso } = require('./utils');
 
 let configured = false;
 
+/**
+ * Ensures VAPID keys exist and use a valid mailto:/https: subject.
+ * NOTE: Apple APNs Web Push strictly rejects `.local` email domains!
+ */
 function initPush() {
   let publicKey = getSetting('vapid_public_key');
   let privateKey = getSetting('vapid_private_key');
-  const subject = process.env.VAPID_SUBJECT || getSetting('vapid_subject') || 'mailto:admin@ksr-crm.local';
+  let subject = process.env.VAPID_SUBJECT || getSetting('vapid_subject') || 'mailto:notifications@ksrcrm.app';
+
+  // Auto-upgrade legacy `.local` subject that iOS Safari / APNs rejects
+  if (subject.includes('.local')) {
+    subject = process.env.VAPID_SUBJECT || 'mailto:notifications@ksrcrm.app';
+    setSetting('vapid_subject', subject);
+  }
 
   if (!publicKey || !privateKey) {
     const keys = webpush.generateVAPIDKeys();
@@ -31,18 +41,28 @@ function getPublicKey() {
   return getSetting('vapid_public_key');
 }
 
+function getUserSubscriptionCount(userId) {
+  const rows = all('SELECT id FROM push_subscriptions WHERE user_id = ?', [userId]);
+  return rows.length;
+}
+
 async function sendPushToUser(userId, payload) {
-  if (!configured) return { sent: 0, failed: 0 };
+  if (!configured) {
+    return { sent: 0, failed: 0, errors: ['VAPID push not configured'] };
+  }
 
   const subs = all('SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = ?', [
     userId,
   ]);
 
-  if (!subs.length) return { sent: 0, failed: 0 };
+  if (!subs.length) {
+    return { sent: 0, failed: 0, subscribed_devices: 0, errors: [] };
+  }
 
   const jsonPayload = JSON.stringify(payload);
   let sent = 0;
   let failed = 0;
+  const errors = [];
 
   await Promise.all(
     subs.map(async (sub) => {
@@ -56,24 +76,40 @@ async function sendPushToUser(userId, payload) {
             },
           },
           jsonPayload,
-          { TTL: 86400, urgency: payload.urgency || 'high' }
+          {
+            TTL: 86400,
+            urgency: payload.urgency || 'high',
+            contentEncoding: 'aes128gcm',
+          }
         );
         sent += 1;
       } catch (err) {
         failed += 1;
+        const statusCode = err && err.statusCode;
+        const host = (() => {
+          try {
+            return new URL(sub.endpoint).host;
+          } catch (_) {
+            return 'unknown';
+          }
+        })();
+        const msg = `${host}: ${statusCode || ''} ${(err && err.body) || (err && err.message) || 'Push failed'}`.trim();
+        errors.push(msg.slice(0, 180));
+        console.warn('[push] Delivery failed:', msg);
+
         // Remove expired or unsubscribed endpoints
-        if (err && (err.statusCode === 404 || err.statusCode === 410)) {
+        if (statusCode === 404 || statusCode === 410) {
           run('DELETE FROM push_subscriptions WHERE id = ?', [sub.id]);
         }
       }
     })
   );
 
-  return { sent, failed };
+  return { sent, failed, subscribed_devices: subs.length, errors };
 }
 
 /**
- * Inserts a persistent in-app notification AND sends a Web Push alert.
+ * Inserts a persistent in-app notification AND sends a real OS Web Push alert.
  */
 async function notifyUser({ userId, enquiryId = null, type, title, body, url = null, actions = null, tag = null }) {
   const createdAt = nowIso();
@@ -86,7 +122,6 @@ async function notifyUser({ userId, enquiryId = null, type, title, body, url = n
   const notificationId = result.lastInsertRowid;
   const targetUrl = url || (enquiryId ? `/?enquiry=${enquiryId}` : '/');
 
-  // Fire Web Push asynchronously without blocking DB success
   const pushResult = await sendPushToUser(userId, {
     id: notificationId,
     type,
@@ -97,8 +132,9 @@ async function notifyUser({ userId, enquiryId = null, type, title, body, url = n
     tag: tag || (enquiryId ? `enquiry-${enquiryId}-${type}` : `ksr-${notificationId}`),
     actions: actions || undefined,
     requireInteraction: type === 'reminder' || type === 'assigned',
+    urgency: 'high',
     timestamp: Date.now(),
-  }).catch(() => ({ sent: 0, failed: 0 }));
+  }).catch((err) => ({ sent: 0, failed: 1, errors: [err.message] }));
 
   return {
     id: notificationId,
@@ -114,18 +150,19 @@ async function notifyUser({ userId, enquiryId = null, type, title, body, url = n
 }
 
 /**
- * Sends a notification to all active business owners.
+ * Sends a notification to all active business owners (respecting each owner's preferred_lang).
  */
-async function notifyOwners({ enquiryId = null, type, title, body, url = null }) {
-  const owners = all("SELECT id FROM users WHERE role = 'owner' AND is_active = 1");
+async function notifyOwners({ enquiryId = null, type, title, body, hiTitle = null, hiBody = null, url = null }) {
+  const owners = all("SELECT id, preferred_lang FROM users WHERE role = 'owner' AND is_active = 1");
   const results = [];
   for (const owner of owners) {
+    const useHi = owner.preferred_lang === 'hi' && hiTitle && hiBody;
     const res = await notifyUser({
       userId: owner.id,
       enquiryId,
       type,
-      title,
-      body,
+      title: useHi ? hiTitle : title,
+      body: useHi ? hiBody : body,
       url,
     });
     results.push(res);
@@ -136,6 +173,7 @@ async function notifyOwners({ enquiryId = null, type, title, body, url = null })
 module.exports = {
   initPush,
   getPublicKey,
+  getUserSubscriptionCount,
   sendPushToUser,
   notifyUser,
   notifyOwners,

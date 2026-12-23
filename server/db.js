@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const initSqlJs = require('sql.js');
 
 const DATA_DIR = path.join(__dirname, '..', 'data');
+const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 const DB_PATH = path.join(DATA_DIR, 'ksr-crm.sqlite');
 
 let db = null;
@@ -12,6 +13,9 @@ let inTransaction = false;
 function ensureDataDir() {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
+  }
+  if (!fs.existsSync(UPLOADS_DIR)) {
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
   }
 }
 
@@ -50,7 +54,32 @@ async function initDb() {
       phone TEXT UNIQUE NOT NULL,
       role TEXT NOT NULL CHECK (role IN ('owner', 'sales')),
       password_hash TEXT NOT NULL,
+      preferred_lang TEXT NOT NULL DEFAULT 'en',
       is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS otp_codes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      phone TEXT NOT NULL,
+      purpose TEXT NOT NULL CHECK (purpose IN ('login_2fa', 'owner_reset')),
+      code_hash TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      consumed_at TEXT,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS enquiry_images (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      enquiry_id INTEGER NOT NULL REFERENCES enquiries(id) ON DELETE CASCADE,
+      category TEXT NOT NULL CHECK (category IN ('enquiry', 'completion')),
+      filename TEXT NOT NULL,
+      original_name TEXT,
+      mime_type TEXT NOT NULL,
+      size_bytes INTEGER NOT NULL,
+      uploaded_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
       created_at TEXT NOT NULL
     );
 
@@ -118,7 +147,15 @@ async function initDb() {
     CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read, id DESC);
     CREATE INDEX IF NOT EXISTS idx_call_logs_enquiry ON call_logs(enquiry_id, called_at DESC);
     CREATE INDEX IF NOT EXISTS idx_call_tokens_expires ON call_tokens(expires_at);
+    CREATE INDEX IF NOT EXISTS idx_otp_user_purpose ON otp_codes(user_id, purpose, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_images_enquiry ON enquiry_images(enquiry_id, category, id ASC);
   `);
+
+  // Safe migration for existing databases created before preferred_lang existed
+  const userCols = all('PRAGMA table_info(users)');
+  if (!userCols.some((c) => c.name === 'preferred_lang')) {
+    db.run("ALTER TABLE users ADD COLUMN preferred_lang TEXT NOT NULL DEFAULT 'en';");
+  }
 
   // Initialize default settings if absent
   const defaults = {
@@ -241,4 +278,5 @@ module.exports = {
   setSetting,
   getPublicSettings,
   DB_PATH,
+  UPLOADS_DIR,
 };

@@ -53,6 +53,13 @@ function parseCookies(header) {
   return out;
 }
 
+function maskPhone(raw) {
+  const normalized = normalizePhone(raw);
+  const digits = normalized.replace(/\D/g, '');
+  if (digits.length <= 4) return '••••';
+  return `${'•'.repeat(Math.max(4, digits.length - 4))}${digits.slice(-4)}`;
+}
+
 function sanitizeUser(row) {
   if (!row) return null;
   return {
@@ -60,6 +67,7 @@ function sanitizeUser(row) {
     name: row.name,
     phone: row.phone,
     role: row.role,
+    preferred_lang: row.preferred_lang === 'hi' ? 'hi' : 'en',
     is_active: Boolean(row.is_active),
     created_at: row.created_at,
   };
@@ -102,6 +110,9 @@ function serializeEnquiry(row, user, reminderIntervalMinutes = 120) {
     call_count: Number(row.call_count || 0),
     completion_notes: row.completion_notes || null,
     completed_at: row.completed_at || null,
+    enquiry_image_count: Number(row.enquiry_image_count || 0),
+    completion_image_count: Number(row.completion_image_count || 0),
+    image_count: Number(row.enquiry_image_count || 0) + Number(row.completion_image_count || 0),
     created_at: row.created_at,
     updated_at: row.updated_at,
     phone_hidden: !isOwner,
@@ -118,6 +129,7 @@ function serializeEnquiry(row, user, reminderIntervalMinutes = 120) {
 module.exports = {
   nowIso,
   normalizePhone,
+  maskPhone,
   toTelUri,
   isValidPhone,
   parseCookies,

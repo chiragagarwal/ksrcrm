@@ -1,9 +1,11 @@
 require('dotenv').config();
+const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const multer = require('multer');
 
 const {
   initDb,
@@ -14,10 +16,12 @@ const {
   getSetting,
   setSetting,
   getPublicSettings,
+  UPLOADS_DIR,
 } = require('./db');
 const {
   nowIso,
   normalizePhone,
+  maskPhone,
   toTelUri,
   isValidPhone,
   parseCookies,
@@ -27,10 +31,12 @@ const {
 const {
   initPush,
   getPublicKey: getVapidPublicKey,
+  getUserSubscriptionCount,
   notifyUser,
   notifyOwners,
   sendPushToUser,
 } = require('./push');
+const { getSmsPublicStatus, sendOtpSms } = require('./sms');
 const {
   checkAndSendReminders,
   startReminderScheduler,
@@ -43,8 +49,61 @@ const PORT = parseInt(process.env.PORT || '3000', 10) || 3000;
 const AUTH_COOKIE = 'ksr_token';
 const TOKEN_TTL_DAYS = 30;
 const CALL_TOKEN_TTL_SECONDS = 90;
+const OTP_TTL_SECONDS = 300; // 5 minutes
+const OTP_RESEND_COOLDOWN_SECONDS = 30;
+const OTP_MAX_ATTEMPTS = 5;
+const MAX_IMAGES_PER_CATEGORY = 10;
+const MAX_IMAGE_BYTES = 8 * 1024 * 1024; // 8 MB per image
 
-// Basic security headers
+// Allowed image MIME types -> safe file extension
+const ALLOWED_IMAGE_TYPES = {
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+  'image/heic': '.heic',
+  'image/heif': '.heif',
+};
+
+const uploadStorage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+    cb(null, UPLOADS_DIR);
+  },
+  filename: (req, file, cb) => {
+    const ext = ALLOWED_IMAGE_TYPES[String(file.mimetype || '').toLowerCase()] || '.jpg';
+    cb(null, `${crypto.randomUUID()}${ext}`);
+  },
+});
+
+const uploadImages = multer({
+  storage: uploadStorage,
+  limits: {
+    fileSize: MAX_IMAGE_BYTES,
+    files: MAX_IMAGES_PER_CATEGORY,
+  },
+  fileFilter: (req, file, cb) => {
+    const mime = String(file.mimetype || '').toLowerCase();
+    if (!ALLOWED_IMAGE_TYPES[mime]) {
+      return cb(new Error('Only image files (JPG, PNG, WEBP, GIF, HEIC) are allowed'));
+    }
+    cb(null, true);
+  },
+});
+
+function safeUnlinkUpload(filename) {
+  if (!filename) return;
+  const safeName = path.basename(filename);
+  const fullPath = path.join(UPLOADS_DIR, safeName);
+  if (fs.existsSync(fullPath)) {
+    try {
+      fs.unlinkSync(fullPath);
+    } catch (_) {}
+  }
+}
+
+// Security headers
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('X-Frame-Options', 'DENY');
@@ -54,14 +113,14 @@ app.use((req, res, next) => {
 
 app.use(express.json({ limit: '1mb' }));
 
-// Helper to issue JWT + cookie
+// JWT & Cookie helpers
 function getJwtSecret() {
   return getSetting('jwt_secret');
 }
 
 function issueAuthCookie(res, user) {
   const token = jwt.sign(
-    { sub: user.id, role: user.role },
+    { sub: user.id, role: user.role, stage: 'session' },
     getJwtSecret(),
     { expiresIn: `${TOKEN_TTL_DAYS}d` }
   );
@@ -85,7 +144,23 @@ function clearAuthCookie(res) {
   );
 }
 
-// Auth middleware
+function issueChallengeToken(user, stage) {
+  return jwt.sign(
+    { sub: user.id, stage },
+    getJwtSecret(),
+    { expiresIn: '10m' }
+  );
+}
+
+function verifyChallengeToken(token, expectedStage) {
+  const payload = jwt.verify(token, getJwtSecret());
+  if (payload.stage !== expectedStage) {
+    throw new Error('Invalid challenge token stage');
+  }
+  return payload;
+}
+
+// Auth middleware (strictly requires full session token, never 2FA challenge token)
 function requireAuth(req, res, next) {
   const authHeader = req.headers.authorization || '';
   let token = null;
@@ -105,9 +180,13 @@ function requireAuth(req, res, next) {
 
   try {
     const payload = jwt.verify(token, getJwtSecret());
-    const user = get('SELECT id, name, phone, role, is_active, created_at FROM users WHERE id = ?', [
-      payload.sub,
-    ]);
+    if (payload.stage && payload.stage !== 'session') {
+      return res.status(401).json({ error: 'Two-factor verification required' });
+    }
+    const user = get(
+      'SELECT id, name, phone, role, preferred_lang, is_active, created_at FROM users WHERE id = ?',
+      [payload.sub]
+    );
     if (!user || !user.is_active) {
       clearAuthCookie(res);
       return res.status(401).json({ error: 'Account is inactive or no longer exists' });
@@ -127,12 +206,122 @@ function requireOwner(req, res, next) {
   next();
 }
 
-// Common enquiry SQL selector with joined user names
+// OTP Helpers
+function generateOtpCode() {
+  return String(crypto.randomInt(100000, 1000000));
+}
+
+async function createAndSendOtp({ user, purpose, lang = null, skipCooldown = false }) {
+  if (!skipCooldown) {
+    const recent = get(
+      `SELECT created_at FROM otp_codes
+       WHERE user_id = ? AND purpose = ? AND consumed_at IS NULL
+       ORDER BY id DESC LIMIT 1`,
+      [user.id, purpose]
+    );
+    if (recent) {
+      const elapsedSec = (Date.now() - Date.parse(recent.created_at)) / 1000;
+      if (elapsedSec < OTP_RESEND_COOLDOWN_SECONDS) {
+        const wait = Math.ceil(OTP_RESEND_COOLDOWN_SECONDS - elapsedSec);
+        const err = new Error(`Please wait ${wait} seconds before requesting a new OTP.`);
+        err.status = 429;
+        err.retry_after = wait;
+        throw err;
+      }
+    }
+  }
+
+  // Invalidate prior unconsumed OTPs for the same user/purpose
+  const now = nowIso();
+  run(
+    'UPDATE otp_codes SET consumed_at = ? WHERE user_id = ? AND purpose = ? AND consumed_at IS NULL',
+    [now, user.id, purpose]
+  );
+
+  const code = generateOtpCode();
+  const codeHash = bcrypt.hashSync(code, 10);
+  const expiresAt = new Date(Date.now() + OTP_TTL_SECONDS * 1000).toISOString();
+
+  run(
+    `INSERT INTO otp_codes (user_id, phone, purpose, code_hash, expires_at, attempts, created_at)
+     VALUES (?, ?, ?, ?, ?, 0, ?)`,
+    [user.id, user.phone, purpose, codeHash, expiresAt, now]
+  );
+
+  const settings = getPublicSettings();
+  const smsLang = lang || user.preferred_lang || 'en';
+  const smsResult = await sendOtpSms({
+    phone: user.phone,
+    code,
+    purpose,
+    businessName: settings.business_name,
+    lang: smsLang,
+  });
+
+  return {
+    masked_phone: maskPhone(user.phone),
+    expires_in: OTP_TTL_SECONDS,
+    resend_in: OTP_RESEND_COOLDOWN_SECONDS,
+    sms_provider: smsResult.provider,
+    dev_otp: smsResult.dev_otp,
+  };
+}
+
+function verifyOtpCode({ userId, purpose, code }) {
+  const cleanCode = String(code || '').replace(/\D/g, '');
+  if (cleanCode.length !== 6) {
+    return { ok: false, status: 400, error: 'Please enter the 6-digit OTP code.' };
+  }
+
+  const record = get(
+    `SELECT * FROM otp_codes
+     WHERE user_id = ? AND purpose = ? AND consumed_at IS NULL
+     ORDER BY id DESC LIMIT 1`,
+    [userId, purpose]
+  );
+
+  if (!record) {
+    return { ok: false, status: 400, error: 'No active OTP found. Please request a new code.' };
+  }
+
+  if (Date.now() > Date.parse(record.expires_at)) {
+    run('UPDATE otp_codes SET consumed_at = ? WHERE id = ?', [nowIso(), record.id]);
+    return { ok: false, status: 400, error: 'OTP expired. Please request a new code.' };
+  }
+
+  if (Number(record.attempts || 0) >= OTP_MAX_ATTEMPTS) {
+    run('UPDATE otp_codes SET consumed_at = ? WHERE id = ?', [nowIso(), record.id]);
+    return { ok: false, status: 429, error: 'Too many wrong attempts. Please request a new OTP.' };
+  }
+
+  const match = bcrypt.compareSync(cleanCode, record.code_hash);
+  if (!match) {
+    const nextAttempts = Number(record.attempts || 0) + 1;
+    run('UPDATE otp_codes SET attempts = ? WHERE id = ?', [nextAttempts, record.id]);
+    const remaining = Math.max(0, OTP_MAX_ATTEMPTS - nextAttempts);
+    return {
+      ok: false,
+      status: 401,
+      error:
+        remaining > 0
+          ? `Incorrect OTP. ${remaining} attempt(s) left.`
+          : 'Too many wrong attempts. Please request a new OTP.',
+    };
+  }
+
+  run('UPDATE otp_codes SET consumed_at = ? WHERE id = ?', [nowIso(), record.id]);
+  return { ok: true };
+}
+
+// Common enquiry SQL selector with joined user names + image counts
 const ENQUIRY_SELECT = `
   SELECT e.*,
          staff.name AS assigned_to_name,
          staff.is_active AS assigned_to_active,
-         creator.name AS created_by_name
+         staff.preferred_lang AS assigned_to_lang,
+         creator.name AS created_by_name,
+         (SELECT COUNT(*) FROM enquiry_images img WHERE img.enquiry_id = e.id AND img.category = 'enquiry') AS enquiry_image_count,
+         (SELECT COUNT(*) FROM enquiry_images img WHERE img.enquiry_id = e.id AND img.category = 'completion') AS completion_image_count
   FROM enquiries e
   LEFT JOIN users staff ON staff.id = e.assigned_to
   LEFT JOIN users creator ON creator.id = e.created_by
@@ -142,13 +331,28 @@ function getEnquiryById(id) {
   return get(`${ENQUIRY_SELECT} WHERE e.id = ?`, [id]);
 }
 
+function getEnquiryImages(enquiryId) {
+  const rows = all(
+    `SELECT img.id, img.enquiry_id, img.category, img.original_name, img.mime_type,
+            img.size_bytes, img.uploaded_by, img.created_at, u.name AS uploaded_by_name
+     FROM enquiry_images img
+     LEFT JOIN users u ON u.id = img.uploaded_by
+     WHERE img.enquiry_id = ?
+     ORDER BY img.id ASC`,
+    [enquiryId]
+  );
+  return rows.map((r) => ({
+    ...r,
+    url: `/api/images/${r.id}`,
+  }));
+}
+
 function findUserByPhone(rawPhone) {
   const normalized = normalizePhone(rawPhone);
   if (!normalized) return null;
   let user = get('SELECT * FROM users WHERE phone = ?', [normalized]);
   if (user) return user;
 
-  // Match last 10 digits gracefully when user omits/adds country code
   const digits = normalized.replace(/\D/g, '');
   if (digits.length === 10) {
     user = get("SELECT * FROM users WHERE replace(phone, '+', '') LIKE ?", [`%${digits}`]);
@@ -171,11 +375,12 @@ app.get('/api/bootstrap', (req, res) => {
     needs_setup: !hasOwner,
     settings: getPublicSettings(),
     vapid_public_key: getVapidPublicKey(),
+    sms: getSmsPublicStatus(),
   });
 });
 
 // ---------------------------------------------------------------------------
-// Authentication
+// Authentication (Setup, 2FA Login, Owner Forgot PIN via SMS OTP)
 // ---------------------------------------------------------------------------
 
 app.post('/api/auth/setup', (req, res) => {
@@ -189,6 +394,7 @@ app.post('/api/auth/setup', (req, res) => {
   const password = String(req.body.password || '').trim();
   const businessName = (req.body.business_name || '').trim();
   const includeSample = Boolean(req.body.include_sample);
+  const lang = req.body.lang === 'hi' ? 'hi' : 'en';
 
   if (!name || name.length < 2) {
     return res.status(400).json({ error: 'Please enter your full name' });
@@ -204,18 +410,19 @@ app.post('/api/auth/setup', (req, res) => {
   const createdAt = nowIso();
 
   const result = run(
-    `INSERT INTO users (name, phone, role, password_hash, is_active, created_at)
-     VALUES (?, ?, 'owner', ?, 1, ?)`,
-    [name, phone, passwordHash, createdAt]
+    `INSERT INTO users (name, phone, role, password_hash, preferred_lang, is_active, created_at)
+     VALUES (?, ?, 'owner', ?, ?, 1, ?)`,
+    [name, phone, passwordHash, lang, createdAt]
   );
 
   if (businessName) {
     setSetting('business_name', businessName);
   }
 
-  const user = get('SELECT id, name, phone, role, is_active, created_at FROM users WHERE id = ?', [
-    result.lastInsertRowid,
-  ]);
+  const user = get(
+    'SELECT id, name, phone, role, preferred_lang, is_active, created_at FROM users WHERE id = ?',
+    [result.lastInsertRowid]
+  );
 
   let sampleInfo = null;
   if (includeSample) {
@@ -227,26 +434,83 @@ app.post('/api/auth/setup', (req, res) => {
     user: sanitizeUser(user),
     token,
     settings: getPublicSettings(),
+    sms: getSmsPublicStatus(),
     sample: sampleInfo,
   });
 });
 
-app.post('/api/auth/login', (req, res) => {
-  const rawPhone = String(req.body.phone || '').trim();
-  const password = String(req.body.password || '').trim();
+// Step 1 of 2FA Login: verify phone + PIN, send SMS OTP
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    const rawPhone = String(req.body.phone || '').trim();
+    const password = String(req.body.password || '').trim();
+    const lang = req.body.lang === 'hi' ? 'hi' : null;
 
-  if (!rawPhone || !password) {
-    return res.status(400).json({ error: 'Phone number and PIN/password are required' });
+    if (!rawPhone || !password) {
+      return res.status(400).json({ error: 'Phone number and PIN/password are required' });
+    }
+
+    const user = findUserByPhone(rawPhone);
+    if (!user || !user.is_active) {
+      return res.status(401).json({ error: 'Invalid phone number or inactive account' });
+    }
+
+    const valid = bcrypt.compareSync(password, user.password_hash);
+    if (!valid) {
+      return res.status(401).json({ error: 'Incorrect PIN or password' });
+    }
+
+    if (lang && lang !== user.preferred_lang) {
+      run('UPDATE users SET preferred_lang = ? WHERE id = ?', [lang, user.id]);
+      user.preferred_lang = lang;
+    }
+
+    const otpMeta = await createAndSendOtp({
+      user,
+      purpose: 'login_2fa',
+      lang: user.preferred_lang,
+      skipCooldown: true,
+    });
+
+    const challengeToken = issueChallengeToken(user, 'login_2fa');
+    res.json({
+      requires_2fa: true,
+      challenge_token: challengeToken,
+      ...otpMeta,
+    });
+  } catch (err) {
+    console.error('[auth/login]', err);
+    res.status(err.status || 500).json({ error: err.message || 'Could not send verification OTP' });
+  }
+});
+
+// Step 2 of 2FA Login: verify SMS OTP & issue session token
+app.post('/api/auth/verify-2fa', (req, res) => {
+  const challengeToken = String(req.body.challenge_token || '').trim();
+  const code = String(req.body.code || '').trim();
+
+  if (!challengeToken) {
+    return res.status(400).json({ error: 'Missing verification session. Please sign in again.' });
   }
 
-  const user = findUserByPhone(rawPhone);
+  let payload;
+  try {
+    payload = verifyChallengeToken(challengeToken, 'login_2fa');
+  } catch (_) {
+    return res.status(401).json({ error: 'Verification session expired. Please sign in again.' });
+  }
+
+  const user = get(
+    'SELECT id, name, phone, role, preferred_lang, is_active, created_at FROM users WHERE id = ?',
+    [payload.sub]
+  );
   if (!user || !user.is_active) {
-    return res.status(401).json({ error: 'Invalid phone number or inactive account' });
+    return res.status(401).json({ error: 'Account is inactive or no longer exists' });
   }
 
-  const valid = bcrypt.compareSync(password, user.password_hash);
-  if (!valid) {
-    return res.status(401).json({ error: 'Incorrect PIN or password' });
+  const check = verifyOtpCode({ userId: user.id, purpose: 'login_2fa', code });
+  if (!check.ok) {
+    return res.status(check.status).json({ error: check.error });
   }
 
   const token = issueAuthCookie(res, user);
@@ -254,6 +518,139 @@ app.post('/api/auth/login', (req, res) => {
     user: sanitizeUser(user),
     token,
     settings: getPublicSettings(),
+    sms: getSmsPublicStatus(),
+  });
+});
+
+app.post('/api/auth/resend-2fa', async (req, res) => {
+  try {
+    const challengeToken = String(req.body.challenge_token || '').trim();
+    const payload = verifyChallengeToken(challengeToken, 'login_2fa');
+    const user = get('SELECT * FROM users WHERE id = ? AND is_active = 1', [payload.sub]);
+    if (!user) {
+      return res.status(401).json({ error: 'Account unavailable' });
+    }
+    const otpMeta = await createAndSendOtp({
+      user,
+      purpose: 'login_2fa',
+      lang: req.body.lang === 'hi' ? 'hi' : user.preferred_lang,
+    });
+    res.json({ ok: true, ...otpMeta });
+  } catch (err) {
+    res.status(err.status || 401).json({
+      error: err.message || 'Verification session expired. Please sign in again.',
+      retry_after: err.retry_after,
+    });
+  }
+});
+
+// Owner Forgot PIN — Step 1: Request SMS OTP without existing PIN
+app.post('/api/auth/forgot-pin/request', async (req, res) => {
+  try {
+    const rawPhone = String(req.body.phone || '').trim();
+    const lang = req.body.lang === 'hi' ? 'hi' : null;
+    if (!isValidPhone(rawPhone)) {
+      return res.status(400).json({ error: 'Please enter the owner mobile number.' });
+    }
+
+    const user = findUserByPhone(rawPhone);
+    if (!user || !user.is_active || user.role !== 'owner') {
+      return res.status(404).json({
+        error: 'No active business owner account found for this mobile number.',
+      });
+    }
+
+    const otpMeta = await createAndSendOtp({
+      user,
+      purpose: 'owner_reset',
+      lang: lang || user.preferred_lang,
+    });
+
+    const challengeToken = issueChallengeToken(user, 'owner_reset');
+    res.json({
+      ok: true,
+      challenge_token: challengeToken,
+      ...otpMeta,
+    });
+  } catch (err) {
+    console.error('[auth/forgot-pin/request]', err);
+    res.status(err.status || 500).json({
+      error: err.message || 'Could not send reset OTP',
+      retry_after: err.retry_after,
+    });
+  }
+});
+
+app.post('/api/auth/forgot-pin/resend', async (req, res) => {
+  try {
+    const challengeToken = String(req.body.challenge_token || '').trim();
+    const payload = verifyChallengeToken(challengeToken, 'owner_reset');
+    const user = get("SELECT * FROM users WHERE id = ? AND role = 'owner' AND is_active = 1", [
+      payload.sub,
+    ]);
+    if (!user) {
+      return res.status(404).json({ error: 'Owner account not found.' });
+    }
+    const otpMeta = await createAndSendOtp({
+      user,
+      purpose: 'owner_reset',
+      lang: req.body.lang === 'hi' ? 'hi' : user.preferred_lang,
+    });
+    res.json({ ok: true, ...otpMeta });
+  } catch (err) {
+    res.status(err.status || 401).json({
+      error: err.message || 'Reset session expired. Please request a new OTP.',
+      retry_after: err.retry_after,
+    });
+  }
+});
+
+// Owner Forgot PIN — Step 2: Verify OTP & set new PIN (no old PIN asked!)
+app.post('/api/auth/forgot-pin/reset', (req, res) => {
+  const challengeToken = String(req.body.challenge_token || '').trim();
+  const code = String(req.body.code || '').trim();
+  const newPassword = String(req.body.new_password || '').trim();
+
+  if (!challengeToken) {
+    return res.status(400).json({ error: 'Missing reset session. Please start again.' });
+  }
+  if (newPassword.length < 4) {
+    return res.status(400).json({ error: 'New PIN / password must be at least 4 characters.' });
+  }
+
+  let payload;
+  try {
+    payload = verifyChallengeToken(challengeToken, 'owner_reset');
+  } catch (_) {
+    return res.status(401).json({ error: 'Reset session expired. Please request a new OTP.' });
+  }
+
+  const user = get(
+    "SELECT id, name, phone, role, preferred_lang, is_active, created_at FROM users WHERE id = ? AND role = 'owner' AND is_active = 1",
+    [payload.sub]
+  );
+  if (!user) {
+    return res.status(404).json({ error: 'Owner account not found.' });
+  }
+
+  const check = verifyOtpCode({ userId: user.id, purpose: 'owner_reset', code });
+  if (!check.ok) {
+    return res.status(check.status).json({ error: check.error });
+  }
+
+  run('UPDATE users SET password_hash = ? WHERE id = ?', [
+    bcrypt.hashSync(newPassword, 10),
+    user.id,
+  ]);
+
+  // Sign owner straight in after verified SMS reset
+  const token = issueAuthCookie(res, user);
+  res.json({
+    ok: true,
+    user: sanitizeUser(user),
+    token,
+    settings: getPublicSettings(),
+    sms: getSmsPublicStatus(),
   });
 });
 
@@ -267,17 +664,24 @@ app.get('/api/auth/me', requireAuth, (req, res) => {
     'SELECT COUNT(*) AS cnt FROM notifications WHERE user_id = ? AND is_read = 0',
     [req.user.id]
   );
-  const pushRow = get(
-    'SELECT COUNT(*) AS cnt FROM push_subscriptions WHERE user_id = ?',
-    [req.user.id]
-  );
   res.json({
     user: sanitizeUser(req.user),
     settings: getPublicSettings(),
     vapid_public_key: getVapidPublicKey(),
+    sms: getSmsPublicStatus(),
     unread_notifications: unreadRow ? unreadRow.cnt : 0,
-    push_enabled_devices: pushRow ? pushRow.cnt : 0,
+    push_enabled_devices: getUserSubscriptionCount(req.user.id),
   });
+});
+
+app.patch('/api/auth/language', requireAuth, (req, res) => {
+  const lang = req.body.lang === 'hi' ? 'hi' : 'en';
+  run('UPDATE users SET preferred_lang = ? WHERE id = ?', [lang, req.user.id]);
+  const updated = get(
+    'SELECT id, name, phone, role, preferred_lang, is_active, created_at FROM users WHERE id = ?',
+    [req.user.id]
+  );
+  res.json({ ok: true, user: sanitizeUser(updated) });
 });
 
 app.post('/api/auth/change-password', requireAuth, (req, res) => {
@@ -305,7 +709,7 @@ app.post('/api/auth/change-password', requireAuth, (req, res) => {
 // ---------------------------------------------------------------------------
 
 app.get('/api/settings', requireAuth, (req, res) => {
-  res.json(getPublicSettings());
+  res.json({ ...getPublicSettings(), sms: getSmsPublicStatus() });
 });
 
 app.patch('/api/settings', requireAuth, requireOwner, (req, res) => {
@@ -320,7 +724,7 @@ app.patch('/api/settings', requireAuth, requireOwner, (req, res) => {
     }
     setSetting('reminder_interval_minutes', String(mins));
   }
-  res.json(getPublicSettings());
+  res.json({ ...getPublicSettings(), sms: getSmsPublicStatus() });
 });
 
 app.post('/api/settings/load-sample', requireAuth, requireOwner, (req, res) => {
@@ -334,7 +738,7 @@ app.post('/api/settings/load-sample', requireAuth, requireOwner, (req, res) => {
 
 app.get('/api/staff', requireAuth, requireOwner, (req, res) => {
   const rows = all(
-    `SELECT u.id, u.name, u.phone, u.role, u.is_active, u.created_at,
+    `SELECT u.id, u.name, u.phone, u.role, u.preferred_lang, u.is_active, u.created_at,
             COUNT(e.id) AS total_assigned,
             SUM(CASE WHEN e.status = 'pending' THEN 1 ELSE 0 END) AS pending_count,
             SUM(CASE WHEN e.status = 'contacted' THEN 1 ELSE 0 END) AS contacted_count,
@@ -381,14 +785,15 @@ app.post('/api/staff', requireAuth, requireOwner, (req, res) => {
 
   const createdAt = nowIso();
   const result = run(
-    `INSERT INTO users (name, phone, role, password_hash, is_active, created_at)
-     VALUES (?, ?, 'sales', ?, 1, ?)`,
+    `INSERT INTO users (name, phone, role, password_hash, preferred_lang, is_active, created_at)
+     VALUES (?, ?, 'sales', ?, 'en', 1, ?)`,
     [name, phone, bcrypt.hashSync(password, 10), createdAt]
   );
 
-  const created = get('SELECT id, name, phone, role, is_active, created_at FROM users WHERE id = ?', [
-    result.lastInsertRowid,
-  ]);
+  const created = get(
+    'SELECT id, name, phone, role, preferred_lang, is_active, created_at FROM users WHERE id = ?',
+    [result.lastInsertRowid]
+  );
   res.status(201).json({
     ...sanitizeUser(created),
     stats: { total_assigned: 0, pending: 0, contacted: 0, completed: 0 },
@@ -446,9 +851,10 @@ app.patch('/api/staff/:id', requireAuth, requireOwner, (req, res) => {
     run(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`, params);
   }
 
-  const updated = get('SELECT id, name, phone, role, is_active, created_at FROM users WHERE id = ?', [
-    staffId,
-  ]);
+  const updated = get(
+    'SELECT id, name, phone, role, preferred_lang, is_active, created_at FROM users WHERE id = ?',
+    [staffId]
+  );
   res.json(sanitizeUser(updated));
 });
 
@@ -527,7 +933,6 @@ app.get('/api/enquiries', requireAuth, (req, res) => {
       );
       params.push(q, q, q, q);
     } else {
-      // Sales staff cannot search by phone number to avoid phone enumeration!
       conditions.push(
         '(LOWER(e.customer_name) LIKE ? OR LOWER(e.product_name) LIKE ? OR LOWER(e.description) LIKE ?)'
       );
@@ -569,9 +974,13 @@ app.get('/api/enquiries/:id', requireAuth, (req, res) => {
     [id]
   );
 
+  const images = getEnquiryImages(id);
+
   res.json({
     ...serializeEnquiry(row, req.user, reminder_interval_minutes),
     call_logs: callLogs,
+    enquiry_images: images.filter((i) => i.category === 'enquiry'),
+    completion_images: images.filter((i) => i.category === 'completion'),
   });
 });
 
@@ -596,9 +1005,10 @@ app.post('/api/enquiries', requireAuth, requireOwner, async (req, res) => {
   let assignedStaff = null;
   if (assignedToRaw !== undefined && assignedToRaw !== null && assignedToRaw !== '') {
     assignedTo = parseInt(assignedToRaw, 10);
-    assignedStaff = get("SELECT id, name, is_active FROM users WHERE id = ? AND role = 'sales'", [
-      assignedTo,
-    ]);
+    assignedStaff = get(
+      "SELECT id, name, preferred_lang, is_active FROM users WHERE id = ? AND role = 'sales'",
+      [assignedTo]
+    );
     if (!assignedStaff || !assignedStaff.is_active) {
       return res.status(400).json({ error: 'Selected sales member is invalid or inactive' });
     }
@@ -627,14 +1037,17 @@ app.post('/api/enquiries', requireAuth, requireOwner, async (req, res) => {
   const enquiryId = result.lastInsertRowid;
 
   if (assignedStaff) {
+    const isHi = assignedStaff.preferred_lang === 'hi';
     await notifyUser({
       userId: assignedStaff.id,
       enquiryId,
       type: 'assigned',
-      title: 'New Enquiry Assigned',
-      body: `${customerName} — ${productName}. Tap to open and call now.`,
+      title: isHi ? 'नई इन्क्वायरी असाइन हुई' : 'New Enquiry Assigned',
+      body: isHi
+        ? `${customerName} — ${productName}। खोलने और कॉल करने के लिए टैप करें।`
+        : `${customerName} — ${productName}. Tap to open and call now.`,
       url: `/?enquiry=${enquiryId}`,
-      actions: [{ action: 'open', title: 'Open & Call' }],
+      actions: [{ action: 'open', title: isHi ? 'खोलें और कॉल करें' : 'Open & Call' }],
     });
   }
 
@@ -683,9 +1096,10 @@ app.patch('/api/enquiries/:id', requireAuth, requireOwner, async (req, res) => {
       updates.push('assigned_to = NULL', 'assigned_at = NULL', 'last_reminder_at = NULL', 'reminder_count = 0');
     } else {
       const nextStaffId = parseInt(req.body.assigned_to, 10);
-      const staff = get("SELECT id, name, is_active FROM users WHERE id = ? AND role = 'sales'", [
-        nextStaffId,
-      ]);
+      const staff = get(
+        "SELECT id, name, preferred_lang, is_active FROM users WHERE id = ? AND role = 'sales'",
+        [nextStaffId]
+      );
       if (!staff || !staff.is_active) {
         return res.status(400).json({ error: 'Selected sales member is invalid or inactive' });
       }
@@ -709,12 +1123,17 @@ app.patch('/api/enquiries/:id', requireAuth, requireOwner, async (req, res) => {
   const updated = getEnquiryById(id);
 
   if (newlyAssignedStaff && updated.status !== 'completed') {
+    const isHi = newlyAssignedStaff.preferred_lang === 'hi';
     await notifyUser({
       userId: newlyAssignedStaff.id,
       enquiryId: id,
       type: existing.assigned_to ? 'reassigned' : 'assigned',
-      title: existing.assigned_to ? 'Enquiry Assigned to You' : 'New Enquiry Assigned',
-      body: `${updated.customer_name} — ${updated.product_name}. Tap to open and call now.`,
+      title: isHi
+        ? existing.assigned_to ? 'इन्क्वायरी आपको सौंपी गई' : 'नई इन्क्वायरी असाइन हुई'
+        : existing.assigned_to ? 'Enquiry Assigned to You' : 'New Enquiry Assigned',
+      body: isHi
+        ? `${updated.customer_name} — ${updated.product_name}। खोलने और कॉल करने के लिए टैप करें।`
+        : `${updated.customer_name} — ${updated.product_name}. Tap to open and call now.`,
       url: `/?enquiry=${id}`,
     });
   }
@@ -729,7 +1148,144 @@ app.delete('/api/enquiries/:id', requireAuth, requireOwner, (req, res) => {
   if (!existing) {
     return res.status(404).json({ error: 'Enquiry not found' });
   }
+  const imgs = all('SELECT filename FROM enquiry_images WHERE enquiry_id = ?', [id]);
   run('DELETE FROM enquiries WHERE id = ?', [id]);
+  imgs.forEach((img) => safeUnlinkUpload(img.filename));
+  res.json({ ok: true });
+});
+
+// ---------------------------------------------------------------------------
+// Multi-Image Upload, Viewing & Deletion (Authenticated!)
+// ---------------------------------------------------------------------------
+
+app.post(
+  '/api/enquiries/:id/images',
+  requireAuth,
+  (req, res, next) => {
+    uploadImages.array('images', MAX_IMAGES_PER_CATEGORY)(req, res, (err) => {
+      if (err) {
+        return res.status(400).json({ error: err.message || 'Image upload failed' });
+      }
+      next();
+    });
+  },
+  (req, res) => {
+    const enquiryId = parseInt(req.params.id, 10);
+    const category = req.body.category === 'completion' ? 'completion' : 'enquiry';
+    const files = req.files || [];
+
+    if (!files.length) {
+      return res.status(400).json({ error: 'Please select at least one image' });
+    }
+
+    const cleanupFiles = () => files.forEach((f) => safeUnlinkUpload(f.filename));
+
+    const enquiry = get('SELECT id, assigned_to FROM enquiries WHERE id = ?', [enquiryId]);
+    if (!enquiry) {
+      cleanupFiles();
+      return res.status(404).json({ error: 'Enquiry not found' });
+    }
+
+    const isOwner = req.user.role === 'owner';
+    if (!isOwner) {
+      if (enquiry.assigned_to !== req.user.id) {
+        cleanupFiles();
+        return res.status(403).json({ error: 'Access denied' });
+      }
+      if (category !== 'completion') {
+        cleanupFiles();
+        return res.status(403).json({ error: 'Only the business owner can modify enquiry images' });
+      }
+    }
+
+    const existingCountRow = get(
+      'SELECT COUNT(*) AS cnt FROM enquiry_images WHERE enquiry_id = ? AND category = ?',
+      [enquiryId, category]
+    );
+    const existingCount = Number((existingCountRow && existingCountRow.cnt) || 0);
+    if (existingCount + files.length > MAX_IMAGES_PER_CATEGORY) {
+      cleanupFiles();
+      return res.status(400).json({
+        error: `Maximum ${MAX_IMAGES_PER_CATEGORY} images allowed per section (currently ${existingCount}).`,
+      });
+    }
+
+    const createdAt = nowIso();
+    const saved = [];
+    for (const file of files) {
+      const origName = String(file.originalname || 'photo.jpg').slice(0, 140);
+      const result = run(
+        `INSERT INTO enquiry_images (
+           enquiry_id, category, filename, original_name, mime_type, size_bytes, uploaded_by, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [enquiryId, category, file.filename, origName, file.mimetype, file.size, req.user.id, createdAt]
+      );
+      saved.push({
+        id: result.lastInsertRowid,
+        enquiry_id: enquiryId,
+        category,
+        original_name: origName,
+        mime_type: file.mimetype,
+        size_bytes: file.size,
+        uploaded_by: req.user.id,
+        uploaded_by_name: req.user.name,
+        created_at: createdAt,
+        url: `/api/images/${result.lastInsertRowid}`,
+      });
+    }
+
+    res.status(201).json({ images: saved });
+  }
+);
+
+app.get('/api/images/:id', requireAuth, (req, res) => {
+  const imageId = parseInt(req.params.id, 10);
+  const img = get(
+    `SELECT img.*, e.assigned_to
+     FROM enquiry_images img
+     INNER JOIN enquiries e ON e.id = img.enquiry_id
+     WHERE img.id = ?`,
+    [imageId]
+  );
+  if (!img) {
+    return res.status(404).json({ error: 'Image not found' });
+  }
+  if (req.user.role !== 'owner' && img.assigned_to !== req.user.id) {
+    return res.status(403).json({ error: 'Access denied' });
+  }
+
+  const safeName = path.basename(img.filename);
+  const filePath = path.join(UPLOADS_DIR, safeName);
+  if (!fs.existsSync(filePath)) {
+    return res.status(404).json({ error: 'Image file missing' });
+  }
+
+  res.setHeader('Content-Type', img.mime_type || 'application/octet-stream');
+  res.setHeader('Cache-Control', 'private, max-age=86400');
+  res.sendFile(filePath);
+});
+
+app.delete('/api/images/:id', requireAuth, (req, res) => {
+  const imageId = parseInt(req.params.id, 10);
+  const img = get(
+    `SELECT img.*, e.assigned_to
+     FROM enquiry_images img
+     INNER JOIN enquiries e ON e.id = img.enquiry_id
+     WHERE img.id = ?`,
+    [imageId]
+  );
+  if (!img) {
+    return res.status(404).json({ error: 'Image not found' });
+  }
+  const canDelete =
+    req.user.role === 'owner' ||
+    (img.uploaded_by === req.user.id && img.assigned_to === req.user.id && img.category === 'completion');
+  if (!canDelete) {
+    return res.status(403).json({ error: 'Permission denied' });
+  }
+
+  run('DELETE FROM enquiry_images WHERE id = ?', [imageId]);
+  safeUnlinkUpload(img.filename);
   res.json({ ok: true });
 });
 
@@ -737,14 +1293,6 @@ app.delete('/api/enquiries/:id', requireAuth, requireOwner, (req, res) => {
 // Call Now (Hidden Phone Number Server Redirect)
 // ---------------------------------------------------------------------------
 
-/**
- * Initiates a call:
- * 1. Verifies ownership/assignment.
- * 2. Logs the call and updates status pending -> contacted (stopping 2h reminders).
- * 3. Sends notification to the business owner ("Customer Contacted").
- * 4. Issues a short-lived opaque token redirect URL `/api/call/:token`.
- * NEVER returns `customer_phone` to sales staff!
- */
 app.post('/api/enquiries/:id/call', requireAuth, async (req, res) => {
   const id = parseInt(req.params.id, 10);
   const enquiry = getEnquiryById(id);
@@ -787,7 +1335,6 @@ app.post('/api/enquiries/:id/call', requireAuth, async (req, res) => {
     );
   });
 
-  // Notify business owner(s) whenever a sales member initiates a call
   if (req.user.role === 'sales') {
     await notifyOwners({
       enquiryId: id,
@@ -796,6 +1343,10 @@ app.post('/api/enquiries/:id/call', requireAuth, async (req, res) => {
       body: isFirstCall
         ? `${req.user.name} called ${enquiry.customer_name} (${enquiry.product_name}).`
         : `${req.user.name} called ${enquiry.customer_name} again (${enquiry.product_name}).`,
+      hiTitle: isFirstCall ? 'ग्राहक से संपर्क किया गया' : 'फॉलो-अप कॉल की गई',
+      hiBody: isFirstCall
+        ? `${req.user.name} ने ${enquiry.customer_name} (${enquiry.product_name}) को कॉल किया।`
+        : `${req.user.name} ने ${enquiry.customer_name} (${enquiry.product_name}) को फिर से कॉल किया।`,
       url: `/?enquiry=${id}`,
     });
   }
@@ -809,11 +1360,6 @@ app.post('/api/enquiries/:id/call', requireAuth, async (req, res) => {
   });
 });
 
-/**
- * Short-lived server redirect to `tel:<phone>`.
- * Allows immediate repeat hits within 10s of first use so Android Chrome
- * handoffs/prefetches never break the dialer intent.
- */
 app.get('/api/call/:token', (req, res) => {
   const token = String(req.params.token || '').trim();
   if (!token) {
@@ -889,6 +1435,8 @@ app.post('/api/enquiries/:id/complete', requireAuth, async (req, res) => {
       type: 'completed',
       title: 'Call Completed',
       body: `${req.user.name} completed ${enquiry.customer_name} (${enquiry.product_name}): ${shortNotes}`,
+      hiTitle: 'कॉल पूर्ण हुई',
+      hiBody: `${req.user.name} ने ${enquiry.customer_name} (${enquiry.product_name}) की कॉल पूरी की: ${shortNotes}`,
       url: `/?enquiry=${id}`,
     });
   }
@@ -921,12 +1469,15 @@ app.post('/api/enquiries/:id/remind', requireAuth, requireOwner, async (req, res
     [nextCount, currentIso, currentIso, id]
   );
 
+  const isHi = enquiry.assigned_to_lang === 'hi';
   await notifyUser({
     userId: enquiry.assigned_to,
     enquiryId: id,
     type: 'reminder',
-    title: 'Owner Reminder: Please Call',
-    body: `${enquiry.customer_name} (${enquiry.product_name}) needs your follow-up call now.`,
+    title: isHi ? 'मालिक का रिमाइंडर: कृपया कॉल करें' : 'Owner Reminder: Please Call',
+    body: isHi
+      ? `${enquiry.customer_name} (${enquiry.product_name}) को अभी आपकी कॉल की ज़रूरत है।`
+      : `${enquiry.customer_name} (${enquiry.product_name}) needs your follow-up call now.`,
     url: `/?enquiry=${id}`,
   });
 
@@ -974,6 +1525,13 @@ app.post('/api/notifications/:id/read', requireAuth, (req, res) => {
   res.json({ ok: true });
 });
 
+app.get('/api/push/status', requireAuth, (req, res) => {
+  res.json({
+    subscribed_devices: getUserSubscriptionCount(req.user.id),
+    vapid_public_key: getVapidPublicKey(),
+  });
+});
+
 app.post('/api/push/subscribe', requireAuth, (req, res) => {
   const sub = req.body.subscription || req.body;
   if (!sub || !sub.endpoint || !sub.keys || !sub.keys.p256dh || !sub.keys.auth) {
@@ -996,7 +1554,7 @@ app.post('/api/push/subscribe', requireAuth, (req, res) => {
     );
   }
 
-  res.json({ ok: true });
+  res.json({ ok: true, subscribed_devices: getUserSubscriptionCount(req.user.id) });
 });
 
 app.post('/api/push/unsubscribe', requireAuth, (req, res) => {
@@ -1011,12 +1569,17 @@ app.post('/api/push/unsubscribe', requireAuth, (req, res) => {
 });
 
 app.post('/api/push/test', requireAuth, async (req, res) => {
+  const isHi = req.user.preferred_lang === 'hi';
   const result = await sendPushToUser(req.user.id, {
     type: 'test',
-    title: 'KSR CRM Notifications Active',
-    body: 'You will receive real-time enquiry alerts and reminders here on your phone.',
+    title: isHi ? 'KSR CRM नोटिफिकेशन सक्रिय हैं' : 'KSR CRM Notifications Active',
+    body: isHi
+      ? 'अब आपको ऐप बंद होने पर भी फ़ोन नोटिफिकेशन बार में अलर्ट और रिमाइंडर मिलेंगे।'
+      : 'You will receive enquiry alerts and reminders in your phone notification bar even when the app is closed.',
     url: '/',
     tag: 'ksr-test',
+    urgency: 'high',
+    requireInteraction: false,
   });
   res.json({ ok: true, ...result });
 });
@@ -1029,7 +1592,7 @@ const PUBLIC_DIR = path.join(__dirname, '..', 'public');
 app.use(express.static(PUBLIC_DIR, { maxAge: '1h', index: false }));
 
 app.get('/sw.js', (req, res) => {
-  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
   res.setHeader('Service-Worker-Allowed', '/');
   res.sendFile(path.join(PUBLIC_DIR, 'sw.js'));
 });
@@ -1039,7 +1602,7 @@ app.get('/manifest.json', (req, res) => {
   res.sendFile(path.join(PUBLIC_DIR, 'manifest.json'));
 });
 
-// SPA fallback (never intercept /api/*)
+// SPA fallback
 app.get('*', (req, res) => {
   if (req.path.startsWith('/api/')) {
     return res.status(404).json({ error: 'API endpoint not found' });
@@ -1060,7 +1623,8 @@ async function start() {
   startReminderScheduler();
 
   const server = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`KSR CRM running at http://localhost:${PORT}`);
+    const smsStatus = getSmsPublicStatus();
+    console.log(`KSR CRM running at http://localhost:${PORT} (SMS provider: ${smsStatus.provider})`);
   });
 
   const shutdown = () => {

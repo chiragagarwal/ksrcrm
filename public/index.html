@@ -11,15 +11,16 @@
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
     <meta name="apple-mobile-web-app-title" content="KSR CRM" />
+    <meta name="format-detection" content="telephone=no" />
     <meta name="referrer" content="no-referrer" />
     <title>KSR CRM — Sales Enquiry Pipeline</title>
     <link rel="manifest" href="/manifest.json" />
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
-    <link rel="apple-touch-icon" href="/icons/icon-192.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/icons/icon-180.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+Devanagari:wght@400;500;600;700;800&display=swap"
       rel="stylesheet"
     />
     <link rel="stylesheet" href="/styles.css" />
@@ -36,9 +37,13 @@
     <!-- Bottom Sheet / Modal Portal -->
     <div id="sheet-root" class="sheet-root hidden" aria-hidden="true"></div>
 
+    <!-- Full-Screen Image Lightbox Portal -->
+    <div id="lightbox-root" class="lightbox-root hidden" aria-hidden="true"></div>
+
     <!-- Toast Container -->
     <div id="toast-root" class="toast-root" aria-live="polite"></div>
 
+    <script src="/i18n.js"></script>
     <script src="/app.js"></script>
   </body>
 </html>

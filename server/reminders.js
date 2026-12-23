@@ -21,7 +21,7 @@ async function checkAndSendReminders() {
     const dueRows = all(
       `SELECT e.id, e.customer_name, e.product_name, e.assigned_to, e.reminder_count,
               e.assigned_at, e.last_reminder_at, e.created_at,
-              u.name AS staff_name
+              u.name AS staff_name, u.preferred_lang AS staff_lang
        FROM enquiries e
        INNER JOIN users u ON u.id = e.assigned_to
        WHERE e.status = 'pending'
@@ -43,25 +43,27 @@ async function checkAndSendReminders() {
         [nextCount, currentIso, currentIso, row.id]
       );
 
+      const isHi = row.staff_lang === 'hi';
       await notifyUser({
         userId: row.assigned_to,
         enquiryId: row.id,
         type: 'reminder',
-        title: `Follow-up Reminder #${nextCount}`,
-        body: `${row.customer_name} (${row.product_name}) is still waiting for your call. Tap to call now.`,
+        title: isHi ? `फॉलो-अप रिमाइंडर #${nextCount}` : `Follow-up Reminder #${nextCount}`,
+        body: isHi
+          ? `${row.customer_name} (${row.product_name}) अभी भी आपकी कॉल की प्रतीक्षा में है। कॉल करने के लिए टैप करें।`
+          : `${row.customer_name} (${row.product_name}) is still waiting for your call. Tap to call now.`,
         url: `/?enquiry=${row.id}`,
         tag: `reminder-${row.id}`,
-        actions: [
-          { action: 'open', title: 'Open & Call' },
-        ],
+        actions: [{ action: 'open', title: isHi ? 'खोलें और कॉल करें' : 'Open & Call' }],
       });
 
       reminded += 1;
     }
 
-    // Opportunistically clean up expired call tokens older than 1 hour
+    // Opportunistically clean up expired call tokens & OTP codes older than 1 hour
     const cleanupIso = new Date(Date.now() - 60 * 60 * 1000).toISOString();
     run('DELETE FROM call_tokens WHERE expires_at < ?', [cleanupIso]);
+    run('DELETE FROM otp_codes WHERE expires_at < ?', [cleanupIso]);
 
     return { checked: dueRows.length, reminded, interval_minutes: intervalMinutes };
   } catch (err) {
@@ -74,7 +76,6 @@ async function checkAndSendReminders() {
 
 function startReminderScheduler() {
   if (timer) return;
-  // Check 5 seconds after boot, then every 60 seconds
   setTimeout(() => {
     checkAndSendReminders().catch(() => {});
   }, 5000);
