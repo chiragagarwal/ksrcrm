@@ -59,18 +59,6 @@ async function initDb() {
       created_at TEXT NOT NULL
     );
 
-    CREATE TABLE IF NOT EXISTS otp_codes (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      phone TEXT NOT NULL,
-      purpose TEXT NOT NULL CHECK (purpose IN ('login_2fa', 'owner_reset')),
-      code_hash TEXT NOT NULL,
-      expires_at TEXT NOT NULL,
-      attempts INTEGER NOT NULL DEFAULT 0,
-      consumed_at TEXT,
-      created_at TEXT NOT NULL
-    );
-
     CREATE TABLE IF NOT EXISTS enquiry_images (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       enquiry_id INTEGER NOT NULL REFERENCES enquiries(id) ON DELETE CASCADE,
@@ -147,7 +135,6 @@ async function initDb() {
     CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read, id DESC);
     CREATE INDEX IF NOT EXISTS idx_call_logs_enquiry ON call_logs(enquiry_id, called_at DESC);
     CREATE INDEX IF NOT EXISTS idx_call_tokens_expires ON call_tokens(expires_at);
-    CREATE INDEX IF NOT EXISTS idx_otp_user_purpose ON otp_codes(user_id, purpose, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_images_enquiry ON enquiry_images(enquiry_id, category, id ASC);
   `);
 

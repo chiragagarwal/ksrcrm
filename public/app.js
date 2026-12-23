@@ -28,15 +28,11 @@
     boot: null,
     user: null,
     settings: { business_name: 'KSR CRM', reminder_interval_minutes: 120 },
-    smsStatus: { provider: 'console', live: false, dev_preview: true },
     vapidPublicKey: null,
     pushSubscribed: false,
     pushPermission: typeof Notification !== 'undefined' ? Notification.permission : 'unsupported',
     installPrompt: null,
-    authView: 'login', // setup | login | 2fa | forgot_request | forgot_reset
-    authChallenge: null, // { challenge_token, masked_phone, dev_otp, phone, resend_in }
-    resendCountdown: 0,
-    resendTimer: null,
+    authView: 'login', // setup | login
     activeTab: null,
     filterStatus: 'all',
     filterStaff: '',
@@ -678,30 +674,6 @@
   }
 
   // ---------------------------------------------------------------------------
-  // OTP Resend Countdown Timer
-  // ---------------------------------------------------------------------------
-  function startResendTimer(seconds = 30) {
-    clearInterval(state.resendTimer);
-    state.resendCountdown = Math.max(0, seconds);
-    state.resendTimer = setInterval(() => {
-      state.resendCountdown = Math.max(0, state.resendCountdown - 1);
-      const btn = appEl.querySelector('#resend-otp-btn');
-      if (btn) {
-        if (state.resendCountdown > 0) {
-          btn.disabled = true;
-          btn.textContent = `${t('resend_in')} ${state.resendCountdown}s`;
-        } else {
-          btn.disabled = false;
-          btn.textContent = t('resend_otp');
-          clearInterval(state.resendTimer);
-        }
-      } else {
-        clearInterval(state.resendTimer);
-      }
-    }, 1000);
-  }
-
-  // ---------------------------------------------------------------------------
   // Data Loading & Live Polling
   // ---------------------------------------------------------------------------
   async function loadAllData({ quiet = false } = {}) {
@@ -824,7 +796,6 @@
     try {
       state.boot = await api('/api/bootstrap');
       state.settings = state.boot.settings || state.settings;
-      state.smsStatus = state.boot.sms || state.smsStatus;
       state.vapidPublicKey = state.boot.vapid_public_key;
 
       if (state.boot.needs_setup) {
@@ -835,7 +806,6 @@
           const me = await api('/api/auth/me');
           state.user = me.user;
           state.settings = me.settings || state.settings;
-          state.smsStatus = me.sms || state.smsStatus;
           state.vapidPublicKey = me.vapid_public_key || state.vapidPublicKey;
           state.unreadCount = me.unread_notifications || 0;
           if (me.user.preferred_lang && !localStorage.getItem('ksr_lang')) {
@@ -863,11 +833,8 @@
   }
 
   async function onAuthenticated(res) {
-    clearInterval(state.resendTimer);
-    state.authChallenge = null;
     state.user = res.user;
     state.settings = res.settings || state.settings;
-    state.smsStatus = res.sms || state.smsStatus;
     state.activeTab = state.user.role === 'owner' ? 'pipeline' : 'leads';
     // Sync current UI language with account preference on backend
     if (getLang() !== res.user.preferred_lang) {
@@ -1455,7 +1422,7 @@
 
   function showShareCredentialsSheet({ name, phone, password }) {
     const appUrl = window.location.origin;
-    const text = `Hi ${name}, you've been added to ${state.settings.business_name}.\n\nOpen: ${appUrl}\nPhone: ${phone}\nPIN: ${password}\n\nNote: Sign in uses SMS OTP 2FA. Add to Home Screen on Android Chrome or iPhone Safari for full-screen app & notification-bar alerts.`;
+    const text = `Hi ${name}, you've been added to ${state.settings.business_name}.\n\nOpen: ${appUrl}\nPhone: ${phone}\nPIN: ${password}\n\nTip: Add to Home Screen on Android Chrome or iPhone Safari for full-screen app & notification-bar alerts.`;
 
     openSheet(`
       <div class="sheet-handle"></div>
@@ -1614,16 +1581,6 @@
               </div>
               <button type="submit" class="btn btn-primary btn-block btn-sm">${esc(t('save_settings'))}</button>
             </form>
-            <div class="detail-block">
-              <div class="detail-label">${esc(t('sms_gateway_label'))}</div>
-              <div style="font-size:12.5px;color:var(--slate-700);">
-                ${
-                  state.smsStatus && state.smsStatus.live
-                    ? `✅ ${esc(t('sms_live_sub'))} <strong>${esc(state.smsStatus.provider.toUpperCase())}</strong>`
-                    : `⚙️ ${esc(t('sms_dev_sub'))}`
-                }
-              </div>
-            </div>
             <div class="info-note">${esc(t('call_privacy_note'))}</div>
             <div class="button-row" style="margin-bottom:12px;">
               <button class="btn btn-secondary btn-sm" id="set-run-reminders">${esc(t('check_reminders'))}</button>
@@ -1765,9 +1722,6 @@
 
     if (!state.user) {
       if (state.authView === 'setup') renderSetupScreen();
-      else if (state.authView === '2fa') renderTwoFaScreen();
-      else if (state.authView === 'forgot_request') renderForgotPinRequestScreen();
-      else if (state.authView === 'forgot_reset') renderForgotPinResetScreen();
       else renderLoginScreen();
       return;
     }
@@ -1937,10 +1891,7 @@
               <input id="login-phone" name="phone" type="tel" inputmode="tel" autocomplete="username" placeholder="9876543210" required />
             </div>
             <div class="field">
-              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
-                <label for="login-pin" style="margin:0;">${esc(t('pin_label'))}</label>
-                <button type="button" class="link-btn" id="goto-forgot-pin">${esc(t('forgot_pin_link'))}</button>
-              </div>
+              <label for="login-pin">${esc(t('pin_label'))}</label>
               <input id="login-pin" name="password" type="password" autocomplete="current-password" required />
             </div>
             <button type="submit" class="btn btn-primary btn-block" id="login-btn">${esc(t('signin_btn'))}</button>
@@ -1950,11 +1901,6 @@
       </div>
     `;
     bindLangToggles();
-
-    appEl.querySelector('#goto-forgot-pin').addEventListener('click', () => {
-      state.authView = 'forgot_request';
-      render();
-    });
 
     appEl.querySelector('#login-form').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -1969,241 +1915,12 @@
           method: 'POST',
           body: { phone: fd.get('phone'), password: fd.get('password'), lang: getLang() },
         });
-        if (res.requires_2fa) {
-          state.authChallenge = { ...res, phone: fd.get('phone') };
-          state.authView = '2fa';
-          render();
-          startResendTimer(res.resend_in || 30);
-        } else {
-          await onAuthenticated(res);
-        }
+        await onAuthenticated(res);
       } catch (err) {
         errBox.textContent = err.message;
         errBox.classList.remove('hidden');
         btn.disabled = false;
         btn.textContent = t('signin_btn');
-      }
-    });
-  }
-
-  function renderTwoFaScreen() {
-    const ch = state.authChallenge || {};
-    appEl.innerHTML = `
-      <div class="auth-page">
-        ${authHeroHtml(t('signin_hero_sub'))}
-        <div class="auth-card">
-          <div class="twofa-pill">${ICONS.shield} ${esc(t('twofa_badge'))}</div>
-          <h2>${esc(t('twofa_title'))}</h2>
-          <p class="auth-subtitle">${esc(t('twofa_sub'))} <strong>${esc(ch.masked_phone || '')}</strong></p>
-          ${ch.dev_otp ? `<div class="dev-otp-box">${esc(t('dev_otp_note'))}<span class="dev-otp-code">${esc(ch.dev_otp)}</span></div>` : ''}
-          <div id="twofa-error" class="form-error hidden"></div>
-          <form id="twofa-form">
-            <div class="field">
-              <label for="twofa-code">${esc(t('otp_label'))}</label>
-              <input id="twofa-code" class="otp-input" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="••••••" required />
-            </div>
-            <button type="submit" class="btn btn-emerald btn-block" id="twofa-submit-btn">${esc(t('verify_signin_btn'))}</button>
-          </form>
-          <div style="display:flex;align-items:center;justify-content:space-between;margin-top:16px;">
-            <button type="button" class="link-btn" id="back-login-btn">← ${esc(t('back_to_login'))}</button>
-            <button type="button" class="link-btn" id="resend-otp-btn" ${state.resendCountdown > 0 ? 'disabled' : ''}>
-              ${state.resendCountdown > 0 ? `${esc(t('resend_in'))} ${state.resendCountdown}s` : esc(t('resend_otp'))}
-            </button>
-          </div>
-        </div>
-      </div>
-    `;
-    bindLangToggles();
-    setTimeout(() => appEl.querySelector('#twofa-code')?.focus(), 80);
-
-    appEl.querySelector('#back-login-btn').addEventListener('click', () => {
-      clearInterval(state.resendTimer);
-      state.authChallenge = null;
-      state.authView = 'login';
-      render();
-    });
-
-    appEl.querySelector('#resend-otp-btn').addEventListener('click', async () => {
-      const errBox = appEl.querySelector('#twofa-error');
-      try {
-        const res = await api('/api/auth/resend-2fa', {
-          method: 'POST',
-          body: { challenge_token: ch.challenge_token, lang: getLang() },
-        });
-        state.authChallenge = { ...state.authChallenge, ...res };
-        render();
-        startResendTimer(res.resend_in || 30);
-      } catch (err) {
-        errBox.textContent = err.message;
-        errBox.classList.remove('hidden');
-      }
-    });
-
-    appEl.querySelector('#twofa-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const errBox = appEl.querySelector('#twofa-error');
-      const btn = appEl.querySelector('#twofa-submit-btn');
-      const code = appEl.querySelector('#twofa-code').value.trim();
-      errBox.classList.add('hidden');
-      btn.disabled = true;
-      btn.textContent = t('verifying');
-      try {
-        const res = await api('/api/auth/verify-2fa', {
-          method: 'POST',
-          body: { challenge_token: ch.challenge_token, code },
-        });
-        await onAuthenticated(res);
-      } catch (err) {
-        errBox.textContent = err.message;
-        errBox.classList.remove('hidden');
-        btn.disabled = false;
-        btn.textContent = t('verify_signin_btn');
-      }
-    });
-  }
-
-  function renderForgotPinRequestScreen() {
-    appEl.innerHTML = `
-      <div class="auth-page">
-        ${authHeroHtml(t('forgot_sub'))}
-        <div class="auth-card">
-          <div class="twofa-pill">${ICONS.shield} ${esc(t('owner'))}</div>
-          <h2>${esc(t('forgot_title'))}</h2>
-          <p class="auth-subtitle">${esc(t('forgot_sub'))}</p>
-          <div id="fp-req-error" class="form-error hidden"></div>
-          <form id="fp-req-form">
-            <div class="field">
-              <label for="fp-phone">${esc(t('mobile_number_req'))}</label>
-              <input id="fp-phone" name="phone" type="tel" inputmode="tel" placeholder="9876543210" required />
-            </div>
-            <button type="submit" class="btn btn-primary btn-block" id="fp-req-btn">${esc(t('send_reset_otp'))}</button>
-          </form>
-          <div style="text-align:center;margin-top:16px;">
-            <button type="button" class="link-btn" id="back-login-btn">← ${esc(t('back_to_login'))}</button>
-          </div>
-        </div>
-      </div>
-    `;
-    bindLangToggles();
-
-    appEl.querySelector('#back-login-btn').addEventListener('click', () => {
-      state.authView = 'login';
-      render();
-    });
-
-    appEl.querySelector('#fp-req-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const phone = appEl.querySelector('#fp-phone').value.trim();
-      const errBox = appEl.querySelector('#fp-req-error');
-      const btn = appEl.querySelector('#fp-req-btn');
-      errBox.classList.add('hidden');
-      btn.disabled = true;
-      btn.textContent = t('signing_in');
-      try {
-        const res = await api('/api/auth/forgot-pin/request', {
-          method: 'POST',
-          body: { phone, lang: getLang() },
-        });
-        state.authChallenge = { ...res, phone };
-        state.authView = 'forgot_reset';
-        render();
-        startResendTimer(res.resend_in || 30);
-      } catch (err) {
-        errBox.textContent = err.message;
-        errBox.classList.remove('hidden');
-        btn.disabled = false;
-        btn.textContent = t('send_reset_otp');
-      }
-    });
-  }
-
-  function renderForgotPinResetScreen() {
-    const ch = state.authChallenge || {};
-    appEl.innerHTML = `
-      <div class="auth-page">
-        ${authHeroHtml(t('forgot_sub'))}
-        <div class="auth-card">
-          <div class="twofa-pill">${ICONS.shield} ${esc(t('reset_step2_title'))}</div>
-          <h2>${esc(t('twofa_title'))}</h2>
-          <p class="auth-subtitle">${esc(t('twofa_sub'))} <strong>${esc(ch.masked_phone || '')}</strong></p>
-          ${ch.dev_otp ? `<div class="dev-otp-box">${esc(t('dev_otp_note'))}<span class="dev-otp-code">${esc(ch.dev_otp)}</span></div>` : ''}
-          <div id="fp-reset-error" class="form-error hidden"></div>
-          <form id="fp-reset-form">
-            <div class="field">
-              <label for="fp-otp">${esc(t('otp_label'))}</label>
-              <input id="fp-otp" class="otp-input" name="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="••••••" required />
-            </div>
-            <div class="field">
-              <label for="fp-new-pin">${esc(t('new_pin_label'))}</label>
-              <input id="fp-new-pin" name="new_password" type="password" minlength="4" required />
-            </div>
-            <div class="field">
-              <label for="fp-confirm-pin">${esc(t('confirm_pin_label'))}</label>
-              <input id="fp-confirm-pin" name="confirm_password" type="password" minlength="4" required />
-            </div>
-            <button type="submit" class="btn btn-emerald btn-block" id="fp-reset-btn">${esc(t('reset_pin_btn'))}</button>
-          </form>
-          <div style="display:flex;align-items:center;justify-content:space-between;margin-top:16px;">
-            <button type="button" class="link-btn" id="back-login-btn">← ${esc(t('back_to_login'))}</button>
-            <button type="button" class="link-btn" id="resend-otp-btn" ${state.resendCountdown > 0 ? 'disabled' : ''}>
-              ${state.resendCountdown > 0 ? `${esc(t('resend_in'))} ${state.resendCountdown}s` : esc(t('resend_otp'))}
-            </button>
-          </div>
-        </div>
-      </div>
-    `;
-    bindLangToggles();
-
-    appEl.querySelector('#back-login-btn').addEventListener('click', () => {
-      clearInterval(state.resendTimer);
-      state.authChallenge = null;
-      state.authView = 'login';
-      render();
-    });
-
-    appEl.querySelector('#resend-otp-btn').addEventListener('click', async () => {
-      const errBox = appEl.querySelector('#fp-reset-error');
-      try {
-        const res = await api('/api/auth/forgot-pin/resend', {
-          method: 'POST',
-          body: { challenge_token: ch.challenge_token, lang: getLang() },
-        });
-        state.authChallenge = { ...state.authChallenge, ...res };
-        render();
-        startResendTimer(res.resend_in || 30);
-      } catch (err) {
-        errBox.textContent = err.message;
-        errBox.classList.remove('hidden');
-      }
-    });
-
-    appEl.querySelector('#fp-reset-form').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const fd = new FormData(e.target);
-      const errBox = appEl.querySelector('#fp-reset-error');
-      const btn = appEl.querySelector('#fp-reset-btn');
-      const newPw = String(fd.get('new_password') || '').trim();
-      const confPw = String(fd.get('confirm_password') || '').trim();
-      if (newPw !== confPw) {
-        errBox.textContent = t('pin_mismatch');
-        errBox.classList.remove('hidden');
-        return;
-      }
-      errBox.classList.add('hidden');
-      btn.disabled = true;
-      btn.textContent = t('verifying');
-      try {
-        const res = await api('/api/auth/forgot-pin/reset', {
-          method: 'POST',
-          body: { challenge_token: ch.challenge_token, code: fd.get('code'), new_password: newPw },
-        });
-        showToast(t('pin_reset_success'), 'success');
-        await onAuthenticated(res);
-      } catch (err) {
-        errBox.textContent = err.message;
-        errBox.classList.remove('hidden');
-        btn.disabled = false;
-        btn.textContent = t('reset_pin_btn');
       }
     });
   }

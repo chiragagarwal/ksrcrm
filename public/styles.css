@@ -1423,48 +1423,6 @@ button {
   padding: 4px 2px;
 }
 
-.otp-input {
-  text-align: center;
-  font-size: 24px !important;
-  font-weight: 800;
-  letter-spacing: 0.35em;
-  font-variant-numeric: tabular-nums;
-  padding: 14px 12px !important;
-}
-
-.dev-otp-box {
-  background: var(--amber-50);
-  border: 1.5px dashed #f59e0b;
-  color: #92400e;
-  border-radius: 11px;
-  padding: 10px 12px;
-  font-size: 13px;
-  font-weight: 600;
-  margin-bottom: 14px;
-  text-align: center;
-}
-
-.dev-otp-code {
-  font-size: 18px;
-  font-weight: 800;
-  letter-spacing: 0.18em;
-  color: #78350f;
-  margin-left: 6px;
-}
-
-.twofa-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 10px;
-  border-radius: 999px;
-  background: var(--blue-50);
-  color: var(--blue-700);
-  font-size: 11.5px;
-  font-weight: 700;
-  margin-bottom: 10px;
-}
-
 /* Multi-Image Picker & Thumbnail Grids */
 .img-picker-btn {
   display: flex;

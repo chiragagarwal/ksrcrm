@@ -53,13 +53,6 @@ function parseCookies(header) {
   return out;
 }
 
-function maskPhone(raw) {
-  const normalized = normalizePhone(raw);
-  const digits = normalized.replace(/\D/g, '');
-  if (digits.length <= 4) return '••••';
-  return `${'•'.repeat(Math.max(4, digits.length - 4))}${digits.slice(-4)}`;
-}
-
 function sanitizeUser(row) {
   if (!row) return null;
   return {
@@ -129,7 +122,6 @@ function serializeEnquiry(row, user, reminderIntervalMinutes = 120) {
 module.exports = {
   nowIso,
   normalizePhone,
-  maskPhone,
   toTelUri,
   isValidPhone,
   parseCookies,

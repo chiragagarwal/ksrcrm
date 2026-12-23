@@ -60,10 +60,9 @@ async function checkAndSendReminders() {
       reminded += 1;
     }
 
-    // Opportunistically clean up expired call tokens & OTP codes older than 1 hour
+    // Opportunistically clean up expired call tokens older than 1 hour
     const cleanupIso = new Date(Date.now() - 60 * 60 * 1000).toISOString();
     run('DELETE FROM call_tokens WHERE expires_at < ?', [cleanupIso]);
-    run('DELETE FROM otp_codes WHERE expires_at < ?', [cleanupIso]);
 
     return { checked: dueRows.length, reminded, interval_minutes: intervalMinutes };
   } catch (err) {

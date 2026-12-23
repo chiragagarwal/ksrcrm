@@ -21,7 +21,6 @@ const {
 const {
   nowIso,
   normalizePhone,
-  maskPhone,
   toTelUri,
   isValidPhone,
   parseCookies,
@@ -36,7 +35,6 @@ const {
   notifyOwners,
   sendPushToUser,
 } = require('./push');
-const { getSmsPublicStatus, sendOtpSms } = require('./sms');
 const {
   checkAndSendReminders,
   startReminderScheduler,
@@ -49,9 +47,6 @@ const PORT = parseInt(process.env.PORT || '3000', 10) || 3000;
 const AUTH_COOKIE = 'ksr_token';
 const TOKEN_TTL_DAYS = 30;
 const CALL_TOKEN_TTL_SECONDS = 90;
-const OTP_TTL_SECONDS = 300; // 5 minutes
-const OTP_RESEND_COOLDOWN_SECONDS = 30;
-const OTP_MAX_ATTEMPTS = 5;
 const MAX_IMAGES_PER_CATEGORY = 10;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024; // 8 MB per image
 
@@ -120,7 +115,7 @@ function getJwtSecret() {
 
 function issueAuthCookie(res, user) {
   const token = jwt.sign(
-    { sub: user.id, role: user.role, stage: 'session' },
+    { sub: user.id, role: user.role },
     getJwtSecret(),
     { expiresIn: `${TOKEN_TTL_DAYS}d` }
   );
@@ -144,23 +139,7 @@ function clearAuthCookie(res) {
   );
 }
 
-function issueChallengeToken(user, stage) {
-  return jwt.sign(
-    { sub: user.id, stage },
-    getJwtSecret(),
-    { expiresIn: '10m' }
-  );
-}
-
-function verifyChallengeToken(token, expectedStage) {
-  const payload = jwt.verify(token, getJwtSecret());
-  if (payload.stage !== expectedStage) {
-    throw new Error('Invalid challenge token stage');
-  }
-  return payload;
-}
-
-// Auth middleware (strictly requires full session token, never 2FA challenge token)
+// Auth middleware
 function requireAuth(req, res, next) {
   const authHeader = req.headers.authorization || '';
   let token = null;
@@ -180,9 +159,6 @@ function requireAuth(req, res, next) {
 
   try {
     const payload = jwt.verify(token, getJwtSecret());
-    if (payload.stage && payload.stage !== 'session') {
-      return res.status(401).json({ error: 'Two-factor verification required' });
-    }
     const user = get(
       'SELECT id, name, phone, role, preferred_lang, is_active, created_at FROM users WHERE id = ?',
       [payload.sub]
@@ -204,113 +180,6 @@ function requireOwner(req, res, next) {
     return res.status(403).json({ error: 'Business owner access required' });
   }
   next();
-}
-
-// OTP Helpers
-function generateOtpCode() {
-  return String(crypto.randomInt(100000, 1000000));
-}
-
-async function createAndSendOtp({ user, purpose, lang = null, skipCooldown = false }) {
-  if (!skipCooldown) {
-    const recent = get(
-      `SELECT created_at FROM otp_codes
-       WHERE user_id = ? AND purpose = ? AND consumed_at IS NULL
-       ORDER BY id DESC LIMIT 1`,
-      [user.id, purpose]
-    );
-    if (recent) {
-      const elapsedSec = (Date.now() - Date.parse(recent.created_at)) / 1000;
-      if (elapsedSec < OTP_RESEND_COOLDOWN_SECONDS) {
-        const wait = Math.ceil(OTP_RESEND_COOLDOWN_SECONDS - elapsedSec);
-        const err = new Error(`Please wait ${wait} seconds before requesting a new OTP.`);
-        err.status = 429;
-        err.retry_after = wait;
-        throw err;
-      }
-    }
-  }
-
-  // Invalidate prior unconsumed OTPs for the same user/purpose
-  const now = nowIso();
-  run(
-    'UPDATE otp_codes SET consumed_at = ? WHERE user_id = ? AND purpose = ? AND consumed_at IS NULL',
-    [now, user.id, purpose]
-  );
-
-  const code = generateOtpCode();
-  const codeHash = bcrypt.hashSync(code, 10);
-  const expiresAt = new Date(Date.now() + OTP_TTL_SECONDS * 1000).toISOString();
-
-  run(
-    `INSERT INTO otp_codes (user_id, phone, purpose, code_hash, expires_at, attempts, created_at)
-     VALUES (?, ?, ?, ?, ?, 0, ?)`,
-    [user.id, user.phone, purpose, codeHash, expiresAt, now]
-  );
-
-  const settings = getPublicSettings();
-  const smsLang = lang || user.preferred_lang || 'en';
-  const smsResult = await sendOtpSms({
-    phone: user.phone,
-    code,
-    purpose,
-    businessName: settings.business_name,
-    lang: smsLang,
-  });
-
-  return {
-    masked_phone: maskPhone(user.phone),
-    expires_in: OTP_TTL_SECONDS,
-    resend_in: OTP_RESEND_COOLDOWN_SECONDS,
-    sms_provider: smsResult.provider,
-    dev_otp: smsResult.dev_otp,
-  };
-}
-
-function verifyOtpCode({ userId, purpose, code }) {
-  const cleanCode = String(code || '').replace(/\D/g, '');
-  if (cleanCode.length !== 6) {
-    return { ok: false, status: 400, error: 'Please enter the 6-digit OTP code.' };
-  }
-
-  const record = get(
-    `SELECT * FROM otp_codes
-     WHERE user_id = ? AND purpose = ? AND consumed_at IS NULL
-     ORDER BY id DESC LIMIT 1`,
-    [userId, purpose]
-  );
-
-  if (!record) {
-    return { ok: false, status: 400, error: 'No active OTP found. Please request a new code.' };
-  }
-
-  if (Date.now() > Date.parse(record.expires_at)) {
-    run('UPDATE otp_codes SET consumed_at = ? WHERE id = ?', [nowIso(), record.id]);
-    return { ok: false, status: 400, error: 'OTP expired. Please request a new code.' };
-  }
-
-  if (Number(record.attempts || 0) >= OTP_MAX_ATTEMPTS) {
-    run('UPDATE otp_codes SET consumed_at = ? WHERE id = ?', [nowIso(), record.id]);
-    return { ok: false, status: 429, error: 'Too many wrong attempts. Please request a new OTP.' };
-  }
-
-  const match = bcrypt.compareSync(cleanCode, record.code_hash);
-  if (!match) {
-    const nextAttempts = Number(record.attempts || 0) + 1;
-    run('UPDATE otp_codes SET attempts = ? WHERE id = ?', [nextAttempts, record.id]);
-    const remaining = Math.max(0, OTP_MAX_ATTEMPTS - nextAttempts);
-    return {
-      ok: false,
-      status: 401,
-      error:
-        remaining > 0
-          ? `Incorrect OTP. ${remaining} attempt(s) left.`
-          : 'Too many wrong attempts. Please request a new OTP.',
-    };
-  }
-
-  run('UPDATE otp_codes SET consumed_at = ? WHERE id = ?', [nowIso(), record.id]);
-  return { ok: true };
 }
 
 // Common enquiry SQL selector with joined user names + image counts
@@ -375,12 +244,11 @@ app.get('/api/bootstrap', (req, res) => {
     needs_setup: !hasOwner,
     settings: getPublicSettings(),
     vapid_public_key: getVapidPublicKey(),
-    sms: getSmsPublicStatus(),
   });
 });
 
 // ---------------------------------------------------------------------------
-// Authentication (Setup, 2FA Login, Owner Forgot PIN via SMS OTP)
+// Authentication (Setup & PIN Login)
 // ---------------------------------------------------------------------------
 
 app.post('/api/auth/setup', (req, res) => {
@@ -434,83 +302,32 @@ app.post('/api/auth/setup', (req, res) => {
     user: sanitizeUser(user),
     token,
     settings: getPublicSettings(),
-    sms: getSmsPublicStatus(),
     sample: sampleInfo,
   });
 });
 
-// Step 1 of 2FA Login: verify phone + PIN, send SMS OTP
-app.post('/api/auth/login', async (req, res) => {
-  try {
-    const rawPhone = String(req.body.phone || '').trim();
-    const password = String(req.body.password || '').trim();
-    const lang = req.body.lang === 'hi' ? 'hi' : null;
+app.post('/api/auth/login', (req, res) => {
+  const rawPhone = String(req.body.phone || '').trim();
+  const password = String(req.body.password || '').trim();
+  const lang = req.body.lang === 'hi' ? 'hi' : null;
 
-    if (!rawPhone || !password) {
-      return res.status(400).json({ error: 'Phone number and PIN/password are required' });
-    }
-
-    const user = findUserByPhone(rawPhone);
-    if (!user || !user.is_active) {
-      return res.status(401).json({ error: 'Invalid phone number or inactive account' });
-    }
-
-    const valid = bcrypt.compareSync(password, user.password_hash);
-    if (!valid) {
-      return res.status(401).json({ error: 'Incorrect PIN or password' });
-    }
-
-    if (lang && lang !== user.preferred_lang) {
-      run('UPDATE users SET preferred_lang = ? WHERE id = ?', [lang, user.id]);
-      user.preferred_lang = lang;
-    }
-
-    const otpMeta = await createAndSendOtp({
-      user,
-      purpose: 'login_2fa',
-      lang: user.preferred_lang,
-      skipCooldown: true,
-    });
-
-    const challengeToken = issueChallengeToken(user, 'login_2fa');
-    res.json({
-      requires_2fa: true,
-      challenge_token: challengeToken,
-      ...otpMeta,
-    });
-  } catch (err) {
-    console.error('[auth/login]', err);
-    res.status(err.status || 500).json({ error: err.message || 'Could not send verification OTP' });
-  }
-});
-
-// Step 2 of 2FA Login: verify SMS OTP & issue session token
-app.post('/api/auth/verify-2fa', (req, res) => {
-  const challengeToken = String(req.body.challenge_token || '').trim();
-  const code = String(req.body.code || '').trim();
-
-  if (!challengeToken) {
-    return res.status(400).json({ error: 'Missing verification session. Please sign in again.' });
+  if (!rawPhone || !password) {
+    return res.status(400).json({ error: 'Phone number and PIN/password are required' });
   }
 
-  let payload;
-  try {
-    payload = verifyChallengeToken(challengeToken, 'login_2fa');
-  } catch (_) {
-    return res.status(401).json({ error: 'Verification session expired. Please sign in again.' });
-  }
-
-  const user = get(
-    'SELECT id, name, phone, role, preferred_lang, is_active, created_at FROM users WHERE id = ?',
-    [payload.sub]
-  );
+  const user = findUserByPhone(rawPhone);
   if (!user || !user.is_active) {
-    return res.status(401).json({ error: 'Account is inactive or no longer exists' });
+    return res.status(401).json({ error: 'Invalid phone number or inactive account' });
   }
 
-  const check = verifyOtpCode({ userId: user.id, purpose: 'login_2fa', code });
-  if (!check.ok) {
-    return res.status(check.status).json({ error: check.error });
+  const valid = bcrypt.compareSync(password, user.password_hash);
+  if (!valid) {
+    return res.status(401).json({ error: 'Incorrect PIN or password' });
+  }
+
+  if (lang && lang !== user.preferred_lang) {
+    run('UPDATE users SET preferred_lang = ? WHERE id = ?', [lang, user.id]);
+    user.preferred_lang = lang;
   }
 
   const token = issueAuthCookie(res, user);
@@ -518,139 +335,6 @@ app.post('/api/auth/verify-2fa', (req, res) => {
     user: sanitizeUser(user),
     token,
     settings: getPublicSettings(),
-    sms: getSmsPublicStatus(),
-  });
-});
-
-app.post('/api/auth/resend-2fa', async (req, res) => {
-  try {
-    const challengeToken = String(req.body.challenge_token || '').trim();
-    const payload = verifyChallengeToken(challengeToken, 'login_2fa');
-    const user = get('SELECT * FROM users WHERE id = ? AND is_active = 1', [payload.sub]);
-    if (!user) {
-      return res.status(401).json({ error: 'Account unavailable' });
-    }
-    const otpMeta = await createAndSendOtp({
-      user,
-      purpose: 'login_2fa',
-      lang: req.body.lang === 'hi' ? 'hi' : user.preferred_lang,
-    });
-    res.json({ ok: true, ...otpMeta });
-  } catch (err) {
-    res.status(err.status || 401).json({
-      error: err.message || 'Verification session expired. Please sign in again.',
-      retry_after: err.retry_after,
-    });
-  }
-});
-
-// Owner Forgot PIN — Step 1: Request SMS OTP without existing PIN
-app.post('/api/auth/forgot-pin/request', async (req, res) => {
-  try {
-    const rawPhone = String(req.body.phone || '').trim();
-    const lang = req.body.lang === 'hi' ? 'hi' : null;
-    if (!isValidPhone(rawPhone)) {
-      return res.status(400).json({ error: 'Please enter the owner mobile number.' });
-    }
-
-    const user = findUserByPhone(rawPhone);
-    if (!user || !user.is_active || user.role !== 'owner') {
-      return res.status(404).json({
-        error: 'No active business owner account found for this mobile number.',
-      });
-    }
-
-    const otpMeta = await createAndSendOtp({
-      user,
-      purpose: 'owner_reset',
-      lang: lang || user.preferred_lang,
-    });
-
-    const challengeToken = issueChallengeToken(user, 'owner_reset');
-    res.json({
-      ok: true,
-      challenge_token: challengeToken,
-      ...otpMeta,
-    });
-  } catch (err) {
-    console.error('[auth/forgot-pin/request]', err);
-    res.status(err.status || 500).json({
-      error: err.message || 'Could not send reset OTP',
-      retry_after: err.retry_after,
-    });
-  }
-});
-
-app.post('/api/auth/forgot-pin/resend', async (req, res) => {
-  try {
-    const challengeToken = String(req.body.challenge_token || '').trim();
-    const payload = verifyChallengeToken(challengeToken, 'owner_reset');
-    const user = get("SELECT * FROM users WHERE id = ? AND role = 'owner' AND is_active = 1", [
-      payload.sub,
-    ]);
-    if (!user) {
-      return res.status(404).json({ error: 'Owner account not found.' });
-    }
-    const otpMeta = await createAndSendOtp({
-      user,
-      purpose: 'owner_reset',
-      lang: req.body.lang === 'hi' ? 'hi' : user.preferred_lang,
-    });
-    res.json({ ok: true, ...otpMeta });
-  } catch (err) {
-    res.status(err.status || 401).json({
-      error: err.message || 'Reset session expired. Please request a new OTP.',
-      retry_after: err.retry_after,
-    });
-  }
-});
-
-// Owner Forgot PIN — Step 2: Verify OTP & set new PIN (no old PIN asked!)
-app.post('/api/auth/forgot-pin/reset', (req, res) => {
-  const challengeToken = String(req.body.challenge_token || '').trim();
-  const code = String(req.body.code || '').trim();
-  const newPassword = String(req.body.new_password || '').trim();
-
-  if (!challengeToken) {
-    return res.status(400).json({ error: 'Missing reset session. Please start again.' });
-  }
-  if (newPassword.length < 4) {
-    return res.status(400).json({ error: 'New PIN / password must be at least 4 characters.' });
-  }
-
-  let payload;
-  try {
-    payload = verifyChallengeToken(challengeToken, 'owner_reset');
-  } catch (_) {
-    return res.status(401).json({ error: 'Reset session expired. Please request a new OTP.' });
-  }
-
-  const user = get(
-    "SELECT id, name, phone, role, preferred_lang, is_active, created_at FROM users WHERE id = ? AND role = 'owner' AND is_active = 1",
-    [payload.sub]
-  );
-  if (!user) {
-    return res.status(404).json({ error: 'Owner account not found.' });
-  }
-
-  const check = verifyOtpCode({ userId: user.id, purpose: 'owner_reset', code });
-  if (!check.ok) {
-    return res.status(check.status).json({ error: check.error });
-  }
-
-  run('UPDATE users SET password_hash = ? WHERE id = ?', [
-    bcrypt.hashSync(newPassword, 10),
-    user.id,
-  ]);
-
-  // Sign owner straight in after verified SMS reset
-  const token = issueAuthCookie(res, user);
-  res.json({
-    ok: true,
-    user: sanitizeUser(user),
-    token,
-    settings: getPublicSettings(),
-    sms: getSmsPublicStatus(),
   });
 });
 
@@ -668,7 +352,6 @@ app.get('/api/auth/me', requireAuth, (req, res) => {
     user: sanitizeUser(req.user),
     settings: getPublicSettings(),
     vapid_public_key: getVapidPublicKey(),
-    sms: getSmsPublicStatus(),
     unread_notifications: unreadRow ? unreadRow.cnt : 0,
     push_enabled_devices: getUserSubscriptionCount(req.user.id),
   });
@@ -709,7 +392,7 @@ app.post('/api/auth/change-password', requireAuth, (req, res) => {
 // ---------------------------------------------------------------------------
 
 app.get('/api/settings', requireAuth, (req, res) => {
-  res.json({ ...getPublicSettings(), sms: getSmsPublicStatus() });
+  res.json(getPublicSettings());
 });
 
 app.patch('/api/settings', requireAuth, requireOwner, (req, res) => {
@@ -724,7 +407,7 @@ app.patch('/api/settings', requireAuth, requireOwner, (req, res) => {
     }
     setSetting('reminder_interval_minutes', String(mins));
   }
-  res.json({ ...getPublicSettings(), sms: getSmsPublicStatus() });
+  res.json(getPublicSettings());
 });
 
 app.post('/api/settings/load-sample', requireAuth, requireOwner, (req, res) => {
@@ -1589,7 +1272,17 @@ app.post('/api/push/test', requireAuth, async (req, res) => {
 // ---------------------------------------------------------------------------
 
 const PUBLIC_DIR = path.join(__dirname, '..', 'public');
-app.use(express.static(PUBLIC_DIR, { maxAge: '1h', index: false }));
+app.use(
+  express.static(PUBLIC_DIR, {
+    maxAge: '1h',
+    index: false,
+    setHeaders: (res, filePath) => {
+      if (/\.(html|js|css|json)$/i.test(filePath)) {
+        res.setHeader('Cache-Control', 'no-cache, must-revalidate');
+      }
+    },
+  })
+);
 
 app.get('/sw.js', (req, res) => {
   res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
@@ -1623,8 +1316,7 @@ async function start() {
   startReminderScheduler();
 
   const server = app.listen(PORT, '0.0.0.0', () => {
-    const smsStatus = getSmsPublicStatus();
-    console.log(`KSR CRM running at http://localhost:${PORT} (SMS provider: ${smsStatus.provider})`);
+    console.log(`KSR CRM running at http://localhost:${PORT}`);
   });
 
   const shutdown = () => {

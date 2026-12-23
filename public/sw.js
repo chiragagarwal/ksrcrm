@@ -1,10 +1,10 @@
-const CACHE_NAME = 'ksr-crm-v2';
+const CACHE_NAME = 'ksr-crm-v3';
 const APP_SHELL = [
   '/',
   '/index.html',
-  '/styles.css',
-  '/i18n.js',
-  '/app.js',
+  '/styles.css?v=3',
+  '/i18n.js?v=3',
+  '/app.js?v=3',
   '/manifest.json',
   '/icons/icon-180.png',
   '/icons/icon-192.png',
@@ -50,7 +50,23 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Cache-first with background refresh for static assets
+  // Network-first for JS/CSS/manifest so users never get stuck on old cached UI
+  if (/\.(js|css|json|html)$/i.test(url.pathname)) {
+    event.respondWith(
+      fetch(event.request)
+        .then((res) => {
+          if (res && res.ok) {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)).catch(() => {});
+          }
+          return res;
+        })
+        .catch(() => caches.match(event.request))
+    );
+    return;
+  }
+
+  // Cache-first with background refresh for static icons
   event.respondWith(
     caches.match(event.request).then((cached) => {
       const networkFetch = fetch(event.request)
