@@ -733,6 +733,8 @@ app.get('/api/enquiries', requireAuth, (req, res) => {
     params.push(req.query.status);
   } else if (req.query.status === 'active') {
     conditions.push("e.status IN ('pending', 'contacted')");
+  } else if (req.query.status === 'overdue') {
+    conditions.push("e.status = 'pending' AND e.reminder_count > 0");
   }
 
   if (req.query.search && String(req.query.search).trim()) {

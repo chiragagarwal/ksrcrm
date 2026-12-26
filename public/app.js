@@ -77,6 +77,19 @@
     clock: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>`,
     user: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`,
     box: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/></svg>`,
+    home: `<svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9.5"/><path d="M9 21v-7h6v7"/></svg>`,
+    activity: `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>`,
+    clockLg: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>`,
+    networkBg: `<svg width="146" height="146" viewBox="0 0 120 120" fill="none" stroke="currentColor" stroke-width="10" stroke-linecap="round"><line x1="34" y1="60" x2="88" y2="28"/><line x1="34" y1="60" x2="88" y2="92"/><circle cx="32" cy="60" r="14" fill="currentColor" stroke="none"/><circle cx="92" cy="24" r="12" fill="currentColor" stroke="none"/><circle cx="92" cy="96" r="12" fill="currentColor" stroke="none"/></svg>`,
+    userPlus: `<svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="8.5" cy="7" r="4"/><line x1="20" y1="8" x2="20" y2="14"/><line x1="23" y1="11" x2="17" y2="11"/></svg>`,
+    plusLg: `<svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`,
+    phoneLg: `<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>`,
+    checkLg: `<svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>`,
+    listLg: `<svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><circle cx="4" cy="6" r="1" fill="currentColor"/><circle cx="4" cy="12" r="1" fill="currentColor"/><circle cx="4" cy="18" r="1" fill="currentColor"/></svg>`,
+    usersLg: `<svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`,
+    bellLg: `<svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>`,
+    clockTile: `<svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>`,
+    backArrow: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>`,
     download: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
     share: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>`,
     refresh: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`,
@@ -924,12 +937,11 @@
     if (!state.user) return;
     try {
       const params = new URLSearchParams();
-      if (state.user.role === 'owner' || state.user.role === 'manager') {
-        if (state.filterStatus !== 'all') params.set('status', state.filterStatus);
-        if (state.filterStaff) params.set('assigned_to', state.filterStaff);
-      } else {
-        if (state.activeTab === 'completed') params.set('status', 'completed');
-        else params.set('status', 'active');
+      if (state.filterStatus && state.filterStatus !== 'all') {
+        params.set('status', state.filterStatus);
+      }
+      if ((state.user.role === 'owner' || state.user.role === 'manager') && state.filterStaff) {
+        params.set('assigned_to', state.filterStaff);
       }
       if (state.searchQuery.trim()) {
         params.set('search', state.searchQuery.trim());
@@ -1055,7 +1067,7 @@
           if (me.user.preferred_lang && !localStorage.getItem('ksr_lang')) {
             setLang(me.user.preferred_lang);
           }
-          state.activeTab = state.user.role === 'sales' ? 'leads' : 'pipeline';
+          state.activeTab = 'dashboard';
           await syncPushSubscriptionState({ registerIfGranted: true });
           await loadAllData();
           startPolling();
@@ -1079,7 +1091,7 @@
   async function onAuthenticated(res) {
     state.user = res.user;
     state.settings = res.settings || state.settings;
-    state.activeTab = state.user.role === 'sales' ? 'leads' : 'pipeline';
+    state.activeTab = 'dashboard';
     // Sync current UI language with account preference on backend
     if (getLang() !== res.user.preferred_lang) {
       api('/api/auth/language', { method: 'PATCH', body: { lang: getLang() } }).catch(() => {});
@@ -2156,28 +2168,19 @@
       `;
     }
 
-    if (isOwner) {
-      if (state.activeTab === 'create') bodyHtml += renderCreateEnquiryTab();
-      else if (state.activeTab === 'team') bodyHtml += renderTeamTab();
-      else if (state.activeTab === 'alerts') bodyHtml += renderAlertsTab();
-      else bodyHtml += renderOwnerPipelineTab();
-    } else if (isManager) {
-      if (state.activeTab === 'create') bodyHtml += renderCreateEnquiryTab();
-      else if (state.activeTab === 'team') bodyHtml += renderTeamTab();
-      else if (state.activeTab === 'alerts') bodyHtml += renderAlertsTab();
-      else bodyHtml += renderOwnerPipelineTab();
+    if (state.activeTab === 'dashboard' || !state.activeTab) {
+      bodyHtml += renderDashboardTab();
+    } else if (state.activeTab === 'create') {
+      bodyHtml += renderCreateEnquiryTab();
+    } else if (state.activeTab === 'team' && (isOwner || isManager)) {
+      bodyHtml += renderTeamTab();
+    } else if (state.activeTab === 'alerts') {
+      bodyHtml += renderAlertsTab();
     } else {
-      if (state.activeTab === 'create') bodyHtml += renderCreateEnquiryTab();
-      else if (state.activeTab === 'completed') bodyHtml += renderSalesLeadsTab(true);
-      else if (state.activeTab === 'alerts') bodyHtml += renderAlertsTab();
-      else bodyHtml += renderSalesLeadsTab(false);
+      bodyHtml += isOwner || isManager ? renderOwnerPipelineTab() : renderSalesLeadsTab();
     }
 
-    const navHtml = isOwner
-      ? renderOwnerBottomNav()
-      : isManager
-      ? renderManagerBottomNav()
-      : renderSalesBottomNav();
+    const navHtml = isOwner || isManager ? renderPrivilegedBottomNav() : renderSalesBottomNav();
     appEl.innerHTML = `${headerHtml}<main class="main-content">${bodyHtml}</main>${navHtml}`;
     bindAppEvents();
   }
@@ -2349,8 +2352,122 @@
     `;
   }
 
-  function renderOwnerPipelineTab() {
+  function renderDashboardTab() {
+    const role = state.user.role;
+    const isOwner = role === 'owner';
+    const isManager = role === 'manager';
+    const isSales = role === 'sales';
     const c = state.meta.counts;
+    const hasOverdue = c.overdue > 0;
+
+    const topLabel = isSales ? t('dash_pending_calls') : t('dash_pending_enquiries');
+    const roseTitle = isSales ? t('dash_live_activity') : t('dash_live_pipeline');
+    const roseStatusLine = hasOverdue
+      ? `${c.overdue} ${t('dash_overdue_title')}`
+      : t('dash_all_clear_title');
+    const roseBody = hasOverdue ? t('dash_overdue_body') : t('dash_all_clear_body');
+    const roseFoot = hasOverdue ? t('dash_status_overdue') : t('dash_status_clear');
+    const roseTargetStatus = hasOverdue ? 'overdue' : 'active';
+
+    const makeTile = ({ icon, label, count = null, action = '', value = '' }) => `
+      <button type="button" class="dash-tile" ${action ? `data-${action}="${esc(value)}"` : ''}>
+        ${count !== null && count > 0 ? `<span class="dash-tile-count">${count > 99 ? '99+' : count}</span>` : ''}
+        <div class="dash-tile-icon">${icon}</div>
+        <span class="dash-tile-label">${esc(label)}</span>
+      </button>
+    `;
+
+    let tilesHtml = '';
+    if (isOwner) {
+      tilesHtml = [
+        makeTile({ icon: ICONS.plusLg, label: t('tile_new_enquiry'), action: 'goto-tab', value: 'create' }),
+        makeTile({ icon: ICONS.clockTile, label: t('tile_pending'), count: c.pending, action: 'open-list', value: 'pending' }),
+        makeTile({ icon: ICONS.phoneLg, label: t('tile_contacted'), count: c.contacted, action: 'open-list', value: 'contacted' }),
+        makeTile({ icon: ICONS.checkLg, label: t('tile_completed'), count: c.completed, action: 'open-list', value: 'completed' }),
+        makeTile({ icon: ICONS.listLg, label: t('tile_all_leads'), count: c.total, action: 'open-list', value: 'all' }),
+        makeTile({ icon: ICONS.usersLg, label: t('tile_team'), action: 'goto-tab', value: 'team' }),
+      ].join('');
+    } else if (isManager) {
+      tilesHtml = [
+        makeTile({ icon: ICONS.plusLg, label: t('tile_new_enquiry'), action: 'goto-tab', value: 'create' }),
+        makeTile({ icon: ICONS.clockTile, label: t('tile_pending'), count: c.pending, action: 'open-list', value: 'pending' }),
+        makeTile({ icon: ICONS.phoneLg, label: t('tile_contacted'), count: c.contacted, action: 'open-list', value: 'contacted' }),
+        makeTile({ icon: ICONS.checkLg, label: t('tile_completed'), count: c.completed, action: 'open-list', value: 'completed' }),
+        makeTile({ icon: ICONS.userPlus, label: t('tile_unassigned'), count: c.unassigned, action: 'open-list', value: 'unassigned' }),
+        makeTile({ icon: ICONS.usersLg, label: t('tile_team'), action: 'goto-tab', value: 'team' }),
+      ].join('');
+    } else {
+      tilesHtml = [
+        makeTile({ icon: ICONS.clockTile, label: t('tile_pending_calls'), count: c.pending, action: 'open-list', value: 'pending' }),
+        makeTile({ icon: ICONS.phoneLg, label: t('tile_followup'), count: c.contacted, action: 'open-list', value: 'contacted' }),
+        makeTile({ icon: ICONS.checkLg, label: t('tile_completed'), count: c.completed, action: 'open-list', value: 'completed' }),
+        makeTile({ icon: ICONS.plusLg, label: t('tile_add_direct'), action: 'goto-tab', value: 'create' }),
+        makeTile({ icon: ICONS.listLg, label: t('tile_my_leads'), count: c.total, action: 'open-list', value: 'all' }),
+        makeTile({ icon: ICONS.bellLg, label: t('tile_alerts'), count: state.unreadCount, action: 'goto-tab', value: 'alerts' }),
+      ].join('');
+    }
+
+    return `
+      <div class="dash-stack">
+        <button type="button" class="dash-hero-pink" data-open-list="pending">
+          <div class="dash-hero-top">
+            <span class="dash-hero-icon">${ICONS.clockLg}</span>
+            <span class="dash-hero-label">${esc(topLabel)}</span>
+          </div>
+          <div class="dash-hero-number">${c.pending}</div>
+          <div class="dash-hero-sub">${esc(t('tap_to_view_list'))} ›</div>
+        </button>
+
+        <button type="button" class="dash-hero-rose" data-open-list="${roseTargetStatus}">
+          <div class="dash-rose-watermark">${ICONS.networkBg}</div>
+          <div class="dash-rose-header">
+            ${ICONS.activity}
+            <span>${esc(roseTitle)}</span>
+          </div>
+          <div class="dash-rose-status-line">
+            <span class="dash-rose-dot ${hasOverdue ? 'alert' : ''}"></span>
+            <span>${esc(roseStatusLine)}</span>
+          </div>
+          <div class="dash-rose-body">${esc(roseBody)}</div>
+          <div class="dash-rose-foot">${esc(roseFoot)}</div>
+        </button>
+
+        <div class="dash-tile-grid">
+          ${tilesHtml}
+        </div>
+      </div>
+    `;
+  }
+
+  function currentListHeading() {
+    if (state.filterStaff === 'unassigned') return t('list_unassigned_enquiries');
+    if (state.filterStatus === 'pending') return t('tile_pending');
+    if (state.filterStatus === 'contacted') return t('tile_contacted');
+    if (state.filterStatus === 'completed') return t('tile_completed');
+    if (state.filterStatus === 'overdue') return t('list_overdue_enquiries');
+    return t('list_all_enquiries');
+  }
+
+  function renderListFilterChips() {
+    const chips = [
+      { key: 'all', label: t('kpi_total') },
+      { key: 'pending', label: t('kpi_pending') },
+      { key: 'contacted', label: t('kpi_called') },
+      { key: 'completed', label: t('kpi_done') },
+    ];
+    return `
+      <div class="filter-scroll">
+        ${chips
+          .map(
+            (ch) =>
+              `<button type="button" class="chip ${state.filterStatus === ch.key ? 'active' : ''}" data-filter-status="${ch.key}">${esc(ch.label)}</button>`
+          )
+          .join('')}
+      </div>
+    `;
+  }
+
+  function renderOwnerPipelineTab() {
     const staffOpts = state.staff
       .filter((s) => s.role === 'sales')
       .map(
@@ -2371,34 +2488,11 @@
            </div>`;
 
     return `
-      <div class="summary-grid-2x2">
-        <button type="button" class="summary-tile ${state.filterStatus === 'all' ? 'active' : ''}" data-filter-status="all">
-          <span class="summary-tile-num">${c.total}</span>
-          <span class="summary-tile-label">${esc(t('kpi_total'))}</span>
-        </button>
-        <button type="button" class="summary-tile ${state.filterStatus === 'pending' ? 'active' : ''}" data-filter-status="pending">
-          <span class="summary-tile-num pending">${c.pending}</span>
-          <span class="summary-tile-label">${esc(t('kpi_pending'))}</span>
-        </button>
-        <button type="button" class="summary-tile ${state.filterStatus === 'contacted' ? 'active' : ''}" data-filter-status="contacted">
-          <span class="summary-tile-num contacted">${c.contacted}</span>
-          <span class="summary-tile-label">${esc(t('kpi_called'))}</span>
-        </button>
-        <button type="button" class="summary-tile ${state.filterStatus === 'completed' ? 'active' : ''}" data-filter-status="completed">
-          <span class="summary-tile-num completed">${c.completed}</span>
-          <span class="summary-tile-label">${esc(t('kpi_done'))}</span>
-        </button>
+      <div class="list-topbar">
+        <button type="button" class="list-back-btn" data-goto-tab="dashboard">${ICONS.backArrow} ${esc(t('back_dashboard'))}</button>
+        <h2 class="list-heading">${esc(currentListHeading())} (${state.enquiries.length})</h2>
       </div>
-
-      ${
-        c.overdue > 0
-          ? `<button type="button" class="overdue-chip-btn" data-filter-status="pending">
-               <span>⏰ <strong>${c.overdue}</strong> ${esc(t('overdue_short'))}</span>
-               <span>›</span>
-             </button>`
-          : ''
-      }
-
+      ${renderListFilterChips()}
       <div class="search-row">
         <div class="search-box">
           ${ICONS.search}
@@ -2410,55 +2504,26 @@
           ${staffOpts}
         </select>
       </div>
-
       ${listHtml}
     `;
   }
 
-  function renderSalesLeadsTab(isCompletedView) {
-    const overdueCount = state.enquiries.filter(
-      (e) => e.status === 'pending' && e.reminder_count > 0
-    ).length;
-
-    const headerBanner =
-      !isCompletedView && overdueCount > 0
-        ? `<div class="banner banner-rose">
-             <div class="banner-content">${ICONS.alert}<span><strong>${overdueCount}</strong> ${esc(t('overdue_banner_sales'))}</span></div>
-           </div>`
-        : '';
-
-    const summaryBar = !isCompletedView
-      ? `<div class="kpi-grid" style="grid-template-columns:repeat(3,1fr);">
-           <div class="kpi-card">
-             <div class="kpi-value pending">${state.meta.counts.pending}</div>
-             <div class="kpi-label">${esc(t('kpi_call_pending'))}</div>
-           </div>
-           <div class="kpi-card">
-             <div class="kpi-value contacted">${state.meta.counts.contacted}</div>
-             <div class="kpi-label">${esc(t('kpi_in_followup'))}</div>
-           </div>
-           <div class="kpi-card">
-             <div class="kpi-value completed">${state.meta.counts.completed}</div>
-             <div class="kpi-label">${esc(t('kpi_completed'))}</div>
-           </div>
-         </div>`
-      : `<div>
-           <h2 class="section-title">${esc(t('completed_calls_title'))}</h2>
-           <p class="section-sub" style="margin-bottom:4px;">${esc(t('completed_calls_sub'))}</p>
-         </div>`;
-
+  function renderSalesLeadsTab() {
     const cardsHtml =
       state.enquiries.length > 0
         ? `<div class="card-list">${state.enquiries.map((e) => renderEnquiryCard(e, false)).join('')}</div>`
         : `<div class="empty-state">
-             <div class="empty-icon">${isCompletedView ? ICONS.checkCircle : ICONS.inbox}</div>
-             <h3>${esc(isCompletedView ? t('no_completed_title') : t('all_caught_up'))}</h3>
-             <p>${esc(isCompletedView ? t('no_completed_sub') : t('all_caught_up_sub'))}</p>
+             <div class="empty-icon">${state.filterStatus === 'completed' ? ICONS.checkCircle : ICONS.inbox}</div>
+             <h3>${esc(state.filterStatus === 'completed' ? t('no_completed_title') : t('all_caught_up'))}</h3>
+             <p>${esc(state.filterStatus === 'completed' ? t('no_completed_sub') : t('all_caught_up_sub'))}</p>
            </div>`;
 
     return `
-      ${summaryBar}
-      ${headerBanner}
+      <div class="list-topbar">
+        <button type="button" class="list-back-btn" data-goto-tab="dashboard">${ICONS.backArrow} ${esc(t('back_dashboard'))}</button>
+        <h2 class="list-heading">${esc(currentListHeading())} (${state.enquiries.length})</h2>
+      </div>
+      ${renderListFilterChips()}
       <div class="search-box">
         ${ICONS.search}
         <input id="pipeline-search" type="search" placeholder="${esc(t('search_sales'))}" value="${esc(state.searchQuery)}" />
@@ -2749,45 +2814,19 @@
     `;
   }
 
-  function renderOwnerBottomNav() {
+  function renderPrivilegedBottomNav() {
     const badge = state.unreadCount > 0
       ? `<span class="badge-dot" data-alerts-badge>${state.unreadCount > 99 ? '99+' : state.unreadCount}</span>`
       : `<span class="badge-dot hidden" data-alerts-badge>0</span>`;
     return `
       <nav class="bottom-nav" aria-label="Main navigation">
-        <button class="nav-item ${state.activeTab === 'pipeline' ? 'active' : ''}" data-tab="pipeline">
+        <button class="nav-item ${state.activeTab === 'dashboard' ? 'active' : ''}" data-tab="dashboard">
+          <div class="nav-icon-wrap">${ICONS.home}</div>
+          <span>${esc(t('nav_home'))}</span>
+        </button>
+        <button class="nav-item ${state.activeTab === 'list' ? 'active' : ''}" data-tab="list">
           <div class="nav-icon-wrap">${ICONS.pipeline}</div>
-          <span>${esc(t('nav_pipeline'))}</span>
-        </button>
-        <button class="nav-item nav-create ${state.activeTab === 'create' ? 'active' : ''}" data-tab="create">
-          <div class="nav-icon-wrap">${ICONS.plus}</div>
-          <span>${esc(t('nav_new'))}</span>
-        </button>
-        <button class="nav-item ${state.activeTab === 'team' ? 'active' : ''}" data-tab="team">
-          <div class="nav-icon-wrap">${ICONS.users}</div>
-          <span>${esc(t('nav_team'))}</span>
-        </button>
-        <button class="nav-item ${state.activeTab === 'alerts' ? 'active' : ''}" data-tab="alerts">
-          <div class="nav-icon-wrap">${ICONS.bell}${badge}</div>
-          <span>${esc(t('nav_alerts'))}</span>
-        </button>
-      </nav>
-    `;
-  }
-
-  function renderManagerBottomNav() {
-    const badge = state.unreadCount > 0
-      ? `<span class="badge-dot" data-alerts-badge>${state.unreadCount > 99 ? '99+' : state.unreadCount}</span>`
-      : `<span class="badge-dot hidden" data-alerts-badge>0</span>`;
-    return `
-      <nav class="bottom-nav" aria-label="Main navigation">
-        <button class="nav-item ${state.activeTab === 'pipeline' ? 'active' : ''}" data-tab="pipeline">
-          <div class="nav-icon-wrap">${ICONS.pipeline}</div>
-          <span>${esc(t('nav_pipeline'))}</span>
-        </button>
-        <button class="nav-item nav-create ${state.activeTab === 'create' ? 'active' : ''}" data-tab="create">
-          <div class="nav-icon-wrap">${ICONS.plus}</div>
-          <span>${esc(t('nav_new'))}</span>
+          <span>${esc(t('nav_leads'))}</span>
         </button>
         <button class="nav-item ${state.activeTab === 'team' ? 'active' : ''}" data-tab="team">
           <div class="nav-icon-wrap">${ICONS.users}</div>
@@ -2807,21 +2846,21 @@
       : `<span class="badge-dot hidden" data-alerts-badge>0</span>`;
     const activeCount = state.meta.counts.pending + state.meta.counts.contacted;
     const leadBadge = activeCount > 0
-      ? `<span class="badge-dot" style="background:var(--amber-600);">${activeCount > 99 ? '99+' : activeCount}</span>`
+      ? `<span class="badge-dot" style="background:var(--plum-600);">${activeCount > 99 ? '99+' : activeCount}</span>`
       : '';
     return `
       <nav class="bottom-nav" aria-label="Main navigation">
-        <button class="nav-item ${state.activeTab === 'leads' ? 'active' : ''}" data-tab="leads">
-          <div class="nav-icon-wrap">${ICONS.phone}${leadBadge}</div>
-          <span>${esc(t('nav_my_leads'))}</span>
+        <button class="nav-item ${state.activeTab === 'dashboard' ? 'active' : ''}" data-tab="dashboard">
+          <div class="nav-icon-wrap">${ICONS.home}</div>
+          <span>${esc(t('nav_home'))}</span>
         </button>
-        <button class="nav-item nav-create ${state.activeTab === 'create' ? 'active' : ''}" data-tab="create">
+        <button class="nav-item ${state.activeTab === 'list' ? 'active' : ''}" data-tab="list">
+          <div class="nav-icon-wrap">${ICONS.phone}${leadBadge}</div>
+          <span>${esc(t('nav_leads'))}</span>
+        </button>
+        <button class="nav-item ${state.activeTab === 'create' ? 'active' : ''}" data-tab="create">
           <div class="nav-icon-wrap">${ICONS.plus}</div>
           <span>${esc(t('nav_new'))}</span>
-        </button>
-        <button class="nav-item ${state.activeTab === 'completed' ? 'active' : ''}" data-tab="completed">
-          <div class="nav-icon-wrap">${ICONS.checkCircle}</div>
-          <span>${esc(t('nav_completed'))}</span>
         </button>
         <button class="nav-item ${state.activeTab === 'alerts' ? 'active' : ''}" data-tab="alerts">
           <div class="nav-icon-wrap">${ICONS.bell}${badge}</div>
@@ -2854,9 +2893,29 @@
         if (next === state.activeTab) return;
         state.activeTab = next;
         state.searchQuery = '';
+        if (next === 'list') {
+          state.filterStatus = 'all';
+          state.filterStaff = '';
+        }
         if (next === 'create') {
           render();
           return;
+        }
+        await loadAllData();
+      });
+    });
+
+    appEl.querySelectorAll('[data-open-list]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const target = btn.dataset.openList;
+        state.activeTab = 'list';
+        state.searchQuery = '';
+        if (target === 'unassigned') {
+          state.filterStatus = 'all';
+          state.filterStaff = 'unassigned';
+        } else {
+          state.filterStatus = target || 'all';
+          state.filterStaff = '';
         }
         await loadAllData();
       });
@@ -3004,12 +3063,9 @@
             state.createDraftAudio = [];
           }
           showToast(t('synced'), 'success');
-          if (state.user.role === 'sales') {
-            state.activeTab = closeNow ? 'completed' : 'leads';
-          } else {
-            state.activeTab = 'pipeline';
-            state.filterStatus = 'all';
-          }
+          state.activeTab = 'list';
+          state.filterStatus = closeNow ? 'completed' : 'all';
+          state.filterStaff = '';
           await loadAllData();
         } catch (err) {
           errBox.textContent = err.message;
