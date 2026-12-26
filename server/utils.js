@@ -103,6 +103,8 @@ function serializeEnquiry(row, user, reminderIntervalMinutes = 120) {
     call_count: Number(row.call_count || 0),
     completion_notes: row.completion_notes || null,
     completed_at: row.completed_at || null,
+    completed_by: row.completed_by || null,
+    completed_by_name: row.completed_by_name || null,
     enquiry_image_count: Number(row.enquiry_image_count || 0),
     completion_image_count: Number(row.completion_image_count || 0),
     image_count: Number(row.enquiry_image_count || 0) + Number(row.completion_image_count || 0),

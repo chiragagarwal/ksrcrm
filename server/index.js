@@ -244,6 +244,7 @@ const ENQUIRY_SELECT = `
          staff.is_active AS assigned_to_active,
          staff.preferred_lang AS assigned_to_lang,
          creator.name AS created_by_name,
+         closer.name AS completed_by_name,
          (SELECT COUNT(*) FROM enquiry_images img WHERE img.enquiry_id = e.id AND img.category = 'enquiry') AS enquiry_image_count,
          (SELECT COUNT(*) FROM enquiry_images img WHERE img.enquiry_id = e.id AND img.category = 'completion') AS completion_image_count,
          (SELECT COUNT(*) FROM enquiry_audio aud WHERE aud.enquiry_id = e.id AND aud.category = 'enquiry') AS enquiry_audio_count,
@@ -251,6 +252,7 @@ const ENQUIRY_SELECT = `
   FROM enquiries e
   LEFT JOIN users staff ON staff.id = e.assigned_to
   LEFT JOIN users creator ON creator.id = e.created_by
+  LEFT JOIN users closer ON closer.id = e.completed_by
 `;
 
 function getEnquiryById(id) {
@@ -674,8 +676,8 @@ app.get('/api/enquiries/meta', requireAuth, (req, res) => {
   const { reminder_interval_minutes } = getPublicSettings();
   const isPrivileged = req.user.role === 'owner' || req.user.role === 'manager';
 
-  const where = isPrivileged ? '' : 'WHERE assigned_to = ?';
-  const params = isPrivileged ? [] : [req.user.id];
+  const where = isPrivileged ? '' : 'WHERE (assigned_to = ? OR created_by = ?)';
+  const params = isPrivileged ? [] : [req.user.id, req.user.id];
 
   const counts = get(
     `SELECT
@@ -715,8 +717,8 @@ app.get('/api/enquiries', requireAuth, (req, res) => {
   const params = [];
 
   if (!isPrivileged) {
-    conditions.push('e.assigned_to = ?');
-    params.push(req.user.id);
+    conditions.push('(e.assigned_to = ? OR e.created_by = ?)');
+    params.push(req.user.id, req.user.id);
   } else if (req.query.assigned_to) {
     if (req.query.assigned_to === 'unassigned') {
       conditions.push('e.assigned_to IS NULL');
@@ -768,7 +770,7 @@ app.get('/api/enquiries/:id', requireAuth, (req, res) => {
   if (!row) {
     return res.status(404).json({ error: 'Enquiry not found' });
   }
-  if (req.user.role === 'sales' && row.assigned_to !== req.user.id) {
+  if (req.user.role === 'sales' && row.assigned_to !== req.user.id && row.created_by !== req.user.id) {
     return res.status(403).json({ error: 'Access denied' });
   }
 
@@ -795,12 +797,14 @@ app.get('/api/enquiries/:id', requireAuth, (req, res) => {
   });
 });
 
-app.post('/api/enquiries', requireAuth, requireOwner, async (req, res) => {
+app.post('/api/enquiries', requireAuth, async (req, res) => {
   const customerName = String(req.body.customer_name || '').trim();
   const customerPhone = normalizePhone(req.body.customer_phone || '');
   const productName = String(req.body.product_name || '').trim();
   const description = String(req.body.description || '').trim();
   const assignedToRaw = req.body.assigned_to;
+  const closeNow = Boolean(req.body.close_now);
+  const completionNotes = String(req.body.completion_notes || '').trim();
 
   if (!customerName) {
     return res.status(400).json({ error: 'Customer name is required' });
@@ -811,35 +815,54 @@ app.post('/api/enquiries', requireAuth, requireOwner, async (req, res) => {
   if (!productName) {
     return res.status(400).json({ error: 'Product name is required' });
   }
+  if (closeNow && completionNotes.length < 3) {
+    return res.status(400).json({ error: 'Please add call/closing notes when closing immediately' });
+  }
 
   let assignedTo = null;
   let assignedStaff = null;
-  if (assignedToRaw !== undefined && assignedToRaw !== null && assignedToRaw !== '') {
-    assignedTo = parseInt(assignedToRaw, 10);
-    assignedStaff = get(
-      "SELECT id, name, preferred_lang, is_active FROM users WHERE id = ? AND role = 'sales'",
-      [assignedTo]
-    );
-    if (!assignedStaff || !assignedStaff.is_active) {
-      return res.status(400).json({ error: 'Selected sales member is invalid or inactive' });
+
+  if (req.user.role === 'sales') {
+    // Sales members logging direct enquiries are always assigned to themselves
+    assignedTo = req.user.id;
+    assignedStaff = req.user;
+  } else if (assignedToRaw !== undefined && assignedToRaw !== null && assignedToRaw !== '') {
+    const parsedId = parseInt(assignedToRaw, 10);
+    if (req.user.role === 'manager' && parsedId === req.user.id) {
+      assignedTo = req.user.id;
+      assignedStaff = req.user;
+    } else {
+      assignedStaff = get(
+        "SELECT id, name, role, preferred_lang, is_active FROM users WHERE id = ? AND role IN ('sales', 'manager')",
+        [parsedId]
+      );
+      if (!assignedStaff || !assignedStaff.is_active) {
+        return res.status(400).json({ error: 'Selected team member is invalid or inactive' });
+      }
+      assignedTo = assignedStaff.id;
     }
   }
 
   const createdAt = nowIso();
+  const status = closeNow ? 'completed' : 'pending';
   const result = run(
     `INSERT INTO enquiries (
        customer_name, customer_phone, product_name, description, status,
        assigned_to, created_by, assigned_at, last_reminder_at, reminder_count,
-       call_count, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, NULL, 0, 0, ?, ?)`,
+       call_count, completion_notes, completed_at, completed_by, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, ?, ?, ?, ?, ?)`,
     [
       customerName,
       customerPhone,
       productName,
       description,
+      status,
       assignedTo,
       req.user.id,
       assignedTo ? createdAt : null,
+      closeNow ? completionNotes : null,
+      closeNow ? createdAt : null,
+      closeNow ? req.user.id : null,
       createdAt,
       createdAt,
     ]
@@ -847,7 +870,8 @@ app.post('/api/enquiries', requireAuth, requireOwner, async (req, res) => {
 
   const enquiryId = result.lastInsertRowid;
 
-  if (assignedStaff) {
+  // Notify assigned sales member if someone else assigned it and it's not already closed
+  if (assignedStaff && assignedStaff.id !== req.user.id && !closeNow) {
     const isHi = assignedStaff.preferred_lang === 'hi';
     await notifyUser({
       userId: assignedStaff.id,
@@ -860,6 +884,44 @@ app.post('/api/enquiries', requireAuth, requireOwner, async (req, res) => {
       url: `/?enquiry=${enquiryId}`,
       actions: [{ action: 'open', title: isHi ? 'खोलें और कॉल करें' : 'Open & Call' }],
     });
+  }
+
+  // Notify business owner(s) whenever a sales member or manager logs a direct/on-behalf enquiry
+  if (req.user.role === 'sales' || req.user.role === 'manager') {
+    const onBehalf =
+      req.user.role === 'manager' && assignedStaff && assignedStaff.id !== req.user.id
+        ? assignedStaff.name
+        : null;
+    if (closeNow) {
+      const shortNotes = completionNotes.length > 100 ? `${completionNotes.slice(0, 97)}...` : completionNotes;
+      await notifyOwners({
+        enquiryId,
+        type: 'completed',
+        title: 'Direct Enquiry Logged & Closed',
+        body: onBehalf
+          ? `${req.user.name} logged & closed ${customerName} (${productName}) for ${onBehalf}: ${shortNotes}`
+          : `${req.user.name} logged & closed ${customerName} (${productName}): ${shortNotes}`,
+        hiTitle: 'सीधी इन्क्वायरी दर्ज व पूर्ण',
+        hiBody: onBehalf
+          ? `${req.user.name} ने ${onBehalf} की ओर से ${customerName} (${productName}) दर्ज कर पूर्ण की: ${shortNotes}`
+          : `${req.user.name} ने ${customerName} (${productName}) दर्ज कर पूर्ण की: ${shortNotes}`,
+        url: `/?enquiry=${enquiryId}`,
+      });
+    } else {
+      await notifyOwners({
+        enquiryId,
+        type: 'assigned',
+        title: 'Direct Enquiry Logged',
+        body: onBehalf
+          ? `${req.user.name} added ${customerName} (${productName}) on behalf of ${onBehalf}.`
+          : `${req.user.name} added a direct enquiry: ${customerName} (${productName}).`,
+        hiTitle: 'सीधी इन्क्वायरी दर्ज हुई',
+        hiBody: onBehalf
+          ? `${req.user.name} ने ${onBehalf} की ओर से ${customerName} (${productName}) जोड़ा।`
+          : `${req.user.name} ने सीधी इन्क्वायरी जोड़ी: ${customerName} (${productName})।`,
+        url: `/?enquiry=${enquiryId}`,
+      });
+    }
   }
 
   const { reminder_interval_minutes } = getPublicSettings();
@@ -1005,22 +1067,23 @@ app.post(
 
     const cleanupFiles = () => files.forEach((f) => safeUnlinkUpload(f.filename));
 
-    const enquiry = get('SELECT id, assigned_to FROM enquiries WHERE id = ?', [enquiryId]);
+    const enquiry = get('SELECT id, assigned_to, created_by FROM enquiries WHERE id = ?', [enquiryId]);
     if (!enquiry) {
       cleanupFiles();
       return res.status(404).json({ error: 'Enquiry not found' });
     }
 
     const isOwner = req.user.role === 'owner';
-    if (!isOwner) {
-      if (enquiry.assigned_to !== req.user.id) {
-        cleanupFiles();
-        return res.status(403).json({ error: 'Access denied' });
-      }
-      if (category !== 'completion') {
-        cleanupFiles();
-        return res.status(403).json({ error: 'Only the business owner can modify enquiry images' });
-      }
+    const isManager = req.user.role === 'manager';
+    const isCreator = enquiry.created_by === req.user.id;
+    const isAssigned = enquiry.assigned_to === req.user.id;
+    const allowed =
+      isOwner ||
+      (isManager && (category === 'completion' || isCreator)) ||
+      (req.user.role === 'sales' && (isAssigned || isCreator) && (category === 'completion' || isCreator));
+    if (!allowed) {
+      cleanupFiles();
+      return res.status(403).json({ error: 'Permission denied to upload images for this enquiry' });
     }
 
     const existingCountRow = get(
@@ -1066,7 +1129,7 @@ app.post(
 app.get('/api/images/:id', requireAuth, (req, res) => {
   const imageId = parseInt(req.params.id, 10);
   const img = get(
-    `SELECT img.*, e.assigned_to
+    `SELECT img.*, e.assigned_to, e.created_by
      FROM enquiry_images img
      INNER JOIN enquiries e ON e.id = img.enquiry_id
      WHERE img.id = ?`,
@@ -1075,7 +1138,7 @@ app.get('/api/images/:id', requireAuth, (req, res) => {
   if (!img) {
     return res.status(404).json({ error: 'Image not found' });
   }
-  if (req.user.role === 'sales' && img.assigned_to !== req.user.id) {
+  if (req.user.role === 'sales' && img.assigned_to !== req.user.id && img.created_by !== req.user.id) {
     return res.status(403).json({ error: 'Access denied' });
   }
 
@@ -1140,26 +1203,23 @@ app.post(
 
     const cleanupFiles = () => files.forEach((f) => safeUnlinkUpload(f.filename));
 
-    const enquiry = get('SELECT id, assigned_to FROM enquiries WHERE id = ?', [enquiryId]);
+    const enquiry = get('SELECT id, assigned_to, created_by FROM enquiries WHERE id = ?', [enquiryId]);
     if (!enquiry) {
       cleanupFiles();
       return res.status(404).json({ error: 'Enquiry not found' });
     }
 
     const isOwner = req.user.role === 'owner';
-    if (!isOwner) {
-      if (req.user.role === 'manager') {
-        cleanupFiles();
-        return res.status(403).json({ error: 'Managers cannot modify enquiry voice notes' });
-      }
-      if (enquiry.assigned_to !== req.user.id) {
-        cleanupFiles();
-        return res.status(403).json({ error: 'Access denied' });
-      }
-      if (category !== 'completion') {
-        cleanupFiles();
-        return res.status(403).json({ error: 'Only the business owner can add enquiry voice notes' });
-      }
+    const isManager = req.user.role === 'manager';
+    const isCreator = enquiry.created_by === req.user.id;
+    const isAssigned = enquiry.assigned_to === req.user.id;
+    const allowed =
+      isOwner ||
+      (isManager && (category === 'completion' || isCreator)) ||
+      (req.user.role === 'sales' && (isAssigned || isCreator) && (category === 'completion' || isCreator));
+    if (!allowed) {
+      cleanupFiles();
+      return res.status(403).json({ error: 'Permission denied to upload voice notes for this enquiry' });
     }
 
     const existingCountRow = get(
@@ -1219,7 +1279,7 @@ app.post(
 app.get('/api/audio/:id', requireAuth, (req, res) => {
   const audioId = parseInt(req.params.id, 10);
   const aud = get(
-    `SELECT aud.*, e.assigned_to
+    `SELECT aud.*, e.assigned_to, e.created_by
      FROM enquiry_audio aud
      INNER JOIN enquiries e ON e.id = aud.enquiry_id
      WHERE aud.id = ?`,
@@ -1228,7 +1288,7 @@ app.get('/api/audio/:id', requireAuth, (req, res) => {
   if (!aud) {
     return res.status(404).json({ error: 'Voice note not found' });
   }
-  if (req.user.role === 'sales' && aud.assigned_to !== req.user.id) {
+  if (req.user.role === 'sales' && aud.assigned_to !== req.user.id && aud.created_by !== req.user.id) {
     return res.status(403).json({ error: 'Access denied' });
   }
 
@@ -1278,7 +1338,7 @@ app.post('/api/enquiries/:id/call', requireAuth, async (req, res) => {
   if (!enquiry) {
     return res.status(404).json({ error: 'Enquiry not found' });
   }
-  if (req.user.role !== 'owner' && enquiry.assigned_to !== req.user.id) {
+  if (req.user.role === 'sales' && enquiry.assigned_to !== req.user.id && enquiry.created_by !== req.user.id) {
     return res.status(403).json({ error: 'You are not assigned to this enquiry' });
   }
   if (!enquiry.customer_phone) {
@@ -1392,7 +1452,12 @@ app.post('/api/enquiries/:id/complete', requireAuth, async (req, res) => {
   if (!enquiry) {
     return res.status(404).json({ error: 'Enquiry not found' });
   }
-  if (req.user.role !== 'owner' && enquiry.assigned_to !== req.user.id) {
+  const canComplete =
+    req.user.role === 'owner' ||
+    req.user.role === 'manager' ||
+    enquiry.assigned_to === req.user.id ||
+    enquiry.created_by === req.user.id;
+  if (!canComplete) {
     return res.status(403).json({ error: 'You are not assigned to this enquiry' });
   }
 
@@ -1402,20 +1467,29 @@ app.post('/api/enquiries/:id/complete', requireAuth, async (req, res) => {
      SET status = 'completed',
          completion_notes = ?,
          completed_at = ?,
+         completed_by = ?,
          updated_at = ?
      WHERE id = ?`,
-    [notes, completedAt, completedAt, id]
+    [notes, completedAt, req.user.id, completedAt, id]
   );
 
-  if (req.user.role === 'sales') {
+  if (req.user.role === 'sales' || req.user.role === 'manager') {
     const shortNotes = notes.length > 120 ? `${notes.slice(0, 117)}...` : notes;
+    const onBehalf =
+      req.user.role === 'manager' && enquiry.assigned_to && enquiry.assigned_to !== req.user.id
+        ? enquiry.assigned_to_name
+        : null;
     await notifyOwners({
       enquiryId: id,
       type: 'completed',
       title: 'Call Completed',
-      body: `${req.user.name} completed ${enquiry.customer_name} (${enquiry.product_name}): ${shortNotes}`,
+      body: onBehalf
+        ? `${req.user.name} closed ${enquiry.customer_name} (${enquiry.product_name}) on behalf of ${onBehalf}: ${shortNotes}`
+        : `${req.user.name} completed ${enquiry.customer_name} (${enquiry.product_name}): ${shortNotes}`,
       hiTitle: 'कॉल पूर्ण हुई',
-      hiBody: `${req.user.name} ने ${enquiry.customer_name} (${enquiry.product_name}) की कॉल पूरी की: ${shortNotes}`,
+      hiBody: onBehalf
+        ? `${req.user.name} ने ${onBehalf} की ओर से ${enquiry.customer_name} (${enquiry.product_name}) पूर्ण की: ${shortNotes}`
+        : `${req.user.name} ने ${enquiry.customer_name} (${enquiry.product_name}) की कॉल पूरी की: ${shortNotes}`,
       url: `/?enquiry=${id}`,
     });
   }

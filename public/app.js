@@ -1290,7 +1290,10 @@
       const completionImgs = enquiry.completion_images || [];
       const enquiryAudio = enquiry.enquiry_audio || [];
       const completionAudio = enquiry.completion_audio || [];
-      const canDeleteAudioFn = (aud) => isOwner || (aud.uploaded_by === state.user.id && aud.category === 'completion');
+      const isCreator = enquiry.created_by === state.user.id;
+      const canEditEnquiryMedia = isOwner || isCreator;
+      const canEditCompletionMedia = isOwner || isManager || enquiry.assigned_to === state.user.id || isCreator;
+      const canDeleteAudioFn = (aud) => isOwner || aud.uploaded_by === state.user.id;
 
       const renderGallery = (imgs, gridKey) => {
         if (!imgs.length) return `<div style="font-size:12.5px;color:var(--slate-400);margin-top:4px;">${esc(t('no_photos_yet'))}</div>`;
@@ -1353,13 +1356,14 @@
         <div class="detail-block">
           <div class="detail-label">${esc(t('enquiry_desc_label'))}</div>
           <div class="detail-value">${enquiry.description ? esc(enquiry.description) : `<span style="color:var(--slate-400);">${esc(t('no_desc'))}</span>`}</div>
+          ${enquiry.created_by_name ? `<div class="field-help" style="margin-top:8px;">${esc(t('added_by'))}: <strong>${esc(enquiry.created_by_name)}</strong> • ${esc(formatDateTime(enquiry.created_at))}</div>` : ''}
         </div>
 
         <div class="detail-block">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
             <div class="detail-label" style="margin:0;">${esc(t('enquiry_photos'))} (${enquiryImgs.length})</div>
             ${
-              isOwner && enquiryImgs.length < 10
+              canEditEnquiryMedia && enquiryImgs.length < 10
                 ? `<label class="link-btn" for="detail-add-eq-img" style="cursor:pointer;">+ ${esc(t('add_photos'))}</label>
                    <input id="detail-add-eq-img" type="file" accept="image/*" multiple class="sr-only" />`
                 : ''
@@ -1370,7 +1374,7 @@
 
         <div class="detail-block">
           <div class="detail-label" style="margin-bottom:6px;">${esc(t('enquiry_audio'))} (${enquiryAudio.length})</div>
-          ${isOwner && enquiryAudio.length < 10 ? renderVoicePickerControls('detail-eq-voice') : ''}
+          ${canEditEnquiryMedia && enquiryAudio.length < 10 ? renderVoicePickerControls('detail-eq-voice') : ''}
           ${renderSavedAudioList(enquiryAudio, canDeleteAudioFn)}
         </div>
 
@@ -1381,10 +1385,11 @@
                   <div class="detail-label" style="color:var(--emerald-700);margin:0;">${esc(t('completion_notes_label'))}${enquiry.completed_at ? ` • ${esc(formatDateTime(enquiry.completed_at))}` : ''}</div>
                 </div>
                 ${enquiry.completion_notes ? `<div class="detail-value" style="color:var(--emerald-700);margin-top:4px;">${esc(enquiry.completion_notes)}</div>` : ''}
+                ${enquiry.completed_by_name ? `<div class="field-help" style="color:var(--emerald-700);margin-top:6px;">${esc(t('closed_by'))}: <strong>${esc(enquiry.completed_by_name)}</strong></div>` : ''}
                 <div style="display:flex;align-items:center;justify-content:space-between;margin-top:10px;">
                   <div class="detail-label" style="color:var(--emerald-700);margin:0;">${esc(t('completion_photos'))} (${completionImgs.length})</div>
                   ${
-                    !isManager && completionImgs.length < 10
+                    canEditCompletionMedia && completionImgs.length < 10
                       ? `<label class="link-btn" for="detail-add-comp-img" style="color:var(--emerald-700);cursor:pointer;">+ ${esc(t('add_photos'))}</label>
                          <input id="detail-add-comp-img" type="file" accept="image/*" multiple class="sr-only" />`
                       : ''
@@ -1392,7 +1397,7 @@
                 </div>
                 ${renderGallery(completionImgs, 'completion')}
                 <div class="detail-label" style="color:var(--emerald-700);margin:12px 0 6px;">${esc(t('completion_audio'))} (${completionAudio.length})</div>
-                ${!isManager && completionAudio.length < 10 ? renderVoicePickerControls('detail-comp-voice') : ''}
+                ${canEditCompletionMedia && completionAudio.length < 10 ? renderVoicePickerControls('detail-comp-voice') : ''}
                 ${renderSavedAudioList(completionAudio, canDeleteAudioFn)}
               </div>`
             : ''
@@ -1428,6 +1433,11 @@
             !canManagePipeline && enquiry.status !== 'completed'
               ? `<button class="btn btn-call btn-block" id="detail-call-btn">${ICONS.phone} ${esc(enquiry.call_count > 0 ? t('call_customer_again') : t('call_now'))}</button>
                  <button class="btn btn-primary btn-block" id="detail-complete-btn">${ICONS.checkCircle} ${esc(t('mark_call_completed'))}</button>`
+              : ''
+          }
+          ${
+            canManagePipeline && enquiry.status !== 'completed'
+              ? `<button class="btn btn-emerald btn-block" id="detail-complete-btn">${ICONS.checkCircle} ${esc(t('mark_enquiry_closed'))}</button>`
               : ''
           }
           ${
@@ -1500,7 +1510,7 @@
       }
 
       // Immediate voice recorder / uploader inside Detail sheet
-      if (isOwner && enquiryAudio.length < 10) {
+      if (canEditEnquiryMedia && enquiryAudio.length < 10) {
         bindVoiceWidget(sheetRoot, 'detail-eq-voice', [], async (items) => {
           showToast(t('uploading_audio'), 'info');
           try {
@@ -1513,7 +1523,7 @@
           }
         });
       }
-      if (!isManager && completionAudio.length < 10) {
+      if (canEditCompletionMedia && completionAudio.length < 10) {
         bindVoiceWidget(sheetRoot, 'detail-comp-voice', [], async (items) => {
           showToast(t('uploading_audio'), 'info');
           try {
@@ -2152,11 +2162,13 @@
       else if (state.activeTab === 'alerts') bodyHtml += renderAlertsTab();
       else bodyHtml += renderOwnerPipelineTab();
     } else if (isManager) {
-      if (state.activeTab === 'team') bodyHtml += renderTeamTab();
+      if (state.activeTab === 'create') bodyHtml += renderCreateEnquiryTab();
+      else if (state.activeTab === 'team') bodyHtml += renderTeamTab();
       else if (state.activeTab === 'alerts') bodyHtml += renderAlertsTab();
       else bodyHtml += renderOwnerPipelineTab();
     } else {
-      if (state.activeTab === 'completed') bodyHtml += renderSalesLeadsTab(true);
+      if (state.activeTab === 'create') bodyHtml += renderCreateEnquiryTab();
+      else if (state.activeTab === 'completed') bodyHtml += renderSalesLeadsTab(true);
       else if (state.activeTab === 'alerts') bodyHtml += renderAlertsTab();
       else bodyHtml += renderSalesLeadsTab(false);
     }
@@ -2304,8 +2316,40 @@
     });
   }
 
+  function renderCompactEnquiryRow(e) {
+    const isOverdue = e.status === 'pending' && e.reminder_count > 0;
+    const statusClass = isOverdue ? 'overdue' : e.status;
+    const statusLabel = isOverdue
+      ? t('status_overdue')
+      : e.status === 'pending'
+      ? t('status_pending')
+      : e.status === 'contacted'
+      ? t('status_contacted')
+      : t('status_completed');
+
+    const parts = [e.product_name];
+    parts.push(e.assigned_to_name || t('unassigned'));
+    parts.push(timeAgo(e.updated_at || e.created_at));
+    if (e.image_count > 0) parts.push(`📷 ${e.image_count}`);
+    if (e.audio_count > 0) parts.push(`🎤 ${e.audio_count}`);
+
+    return `
+      <button type="button" class="compact-row" data-open-id="${e.id}">
+        <div class="compact-row-main">
+          <div class="compact-row-top">
+            <span class="compact-row-name">${esc(e.customer_name)}</span>
+          </div>
+          <div class="compact-row-sub">${esc(parts.join(' · '))}</div>
+        </div>
+        <div class="compact-row-right">
+          <span class="status-pill ${statusClass}">${esc(statusLabel)}</span>
+          <span class="compact-chevron">›</span>
+        </div>
+      </button>
+    `;
+  }
+
   function renderOwnerPipelineTab() {
-    const isOwner = state.user.role === 'owner';
     const c = state.meta.counts;
     const staffOpts = state.staff
       .filter((s) => s.role === 'sales')
@@ -2315,42 +2359,43 @@
       )
       .join('');
 
-    const cardsHtml =
+    const listHtml =
       state.enquiries.length > 0
-        ? `<div class="card-list">${state.enquiries.map((e) => renderEnquiryCard(e, true)).join('')}</div>`
+        ? `<div class="compact-list">${state.enquiries.map((e) => renderCompactEnquiryRow(e)).join('')}</div>
+           <p class="list-hint">${esc(t('tap_for_details'))}</p>`
         : `<div class="empty-state">
              <div class="empty-icon">${ICONS.inbox}</div>
              <h3>${esc(t('no_enquiries_title'))}</h3>
              <p>${esc(state.searchQuery || state.filterStatus !== 'all' || state.filterStaff ? t('no_enquiries_filter') : t('no_enquiries_owner'))}</p>
-             ${isOwner ? `<button class="btn btn-emerald btn-sm" data-goto-tab="create">${ICONS.plus} ${esc(t('create_enquiry_btn'))}</button>` : ''}
+             <button class="btn btn-emerald btn-sm" data-goto-tab="create">${ICONS.plus} ${esc(t('create_enquiry_btn'))}</button>
            </div>`;
 
     return `
-      <div class="kpi-grid">
-        <button class="kpi-card ${state.filterStatus === 'all' ? 'active' : ''}" data-filter-status="all">
-          <div class="kpi-value">${c.total}</div>
-          <div class="kpi-label">${esc(t('kpi_total'))}</div>
+      <div class="summary-grid-2x2">
+        <button type="button" class="summary-tile ${state.filterStatus === 'all' ? 'active' : ''}" data-filter-status="all">
+          <span class="summary-tile-num">${c.total}</span>
+          <span class="summary-tile-label">${esc(t('kpi_total'))}</span>
         </button>
-        <button class="kpi-card ${state.filterStatus === 'pending' ? 'active' : ''}" data-filter-status="pending">
-          <div class="kpi-value pending">${c.pending}</div>
-          <div class="kpi-label">${esc(t('kpi_pending'))}</div>
+        <button type="button" class="summary-tile ${state.filterStatus === 'pending' ? 'active' : ''}" data-filter-status="pending">
+          <span class="summary-tile-num pending">${c.pending}</span>
+          <span class="summary-tile-label">${esc(t('kpi_pending'))}</span>
         </button>
-        <button class="kpi-card ${state.filterStatus === 'contacted' ? 'active' : ''}" data-filter-status="contacted">
-          <div class="kpi-value contacted">${c.contacted}</div>
-          <div class="kpi-label">${esc(t('kpi_called'))}</div>
+        <button type="button" class="summary-tile ${state.filterStatus === 'contacted' ? 'active' : ''}" data-filter-status="contacted">
+          <span class="summary-tile-num contacted">${c.contacted}</span>
+          <span class="summary-tile-label">${esc(t('kpi_called'))}</span>
         </button>
-        <button class="kpi-card ${state.filterStatus === 'completed' ? 'active' : ''}" data-filter-status="completed">
-          <div class="kpi-value completed">${c.completed}</div>
-          <div class="kpi-label">${esc(t('kpi_done'))}</div>
+        <button type="button" class="summary-tile ${state.filterStatus === 'completed' ? 'active' : ''}" data-filter-status="completed">
+          <span class="summary-tile-num completed">${c.completed}</span>
+          <span class="summary-tile-label">${esc(t('kpi_done'))}</span>
         </button>
       </div>
 
       ${
         c.overdue > 0
-          ? `<div class="banner banner-rose">
-               <div class="banner-content">${ICONS.alert}<span><strong>${c.overdue}</strong> ${esc(t('overdue_banner_owner'))}</span></div>
-               <button class="banner-btn" style="background:var(--rose-600);color:#fff;" data-filter-status="pending">${esc(t('view'))}</button>
-             </div>`
+          ? `<button type="button" class="overdue-chip-btn" data-filter-status="pending">
+               <span>⏰ <strong>${c.overdue}</strong> ${esc(t('overdue_short'))}</span>
+               <span>›</span>
+             </button>`
           : ''
       }
 
@@ -2366,7 +2411,7 @@
         </select>
       </div>
 
-      ${cardsHtml}
+      ${listHtml}
     `;
   }
 
@@ -2516,15 +2561,36 @@
   }
 
   function renderCreateEnquiryTab() {
+    const isOwner = state.user.role === 'owner';
+    const isManager = state.user.role === 'manager';
+    const isSales = state.user.role === 'sales';
     const activeStaff = state.staff.filter((s) => s.is_active && s.role === 'sales');
     const productOptions = (state.meta.products || [])
       .map((p) => `<option value="${esc(p)}"></option>`)
       .join('');
 
+    const subText = isSales
+      ? t('sales_direct_sub')
+      : isManager
+      ? t('manager_direct_sub')
+      : t('new_enquiry_sub');
+
+    const assignFieldHtml = isSales
+      ? `<div class="info-note">${esc(t('sales_direct_auto_note'))}</div>`
+      : `<div class="field">
+           <label for="eq-staff">${esc(t('assign_to_label'))}</label>
+           <select id="eq-staff" name="assigned_to">
+             ${isManager ? `<option value="${state.user.id}">${esc(t('myself_direct'))}</option>` : ''}
+             <option value="">${esc(t('assign_later'))}</option>
+             ${activeStaff.map((s) => `<option value="${s.id}">${esc(s.name)} (${esc(s.phone)})</option>`).join('')}
+           </select>
+           <div class="field-help">${esc(t('auto_remind_help'))} <strong>${esc(formatIntervalLabel(state.settings.reminder_interval_minutes))}</strong>.</div>
+         </div>`;
+
     return `
       <div class="form-card">
         <h2 class="section-title">${esc(t('new_enquiry_title'))}</h2>
-        <p class="section-sub">${esc(t('new_enquiry_sub'))}</p>
+        <p class="section-sub">${esc(subText)}</p>
         <div id="create-eq-error" class="form-error hidden"></div>
         <form id="create-eq-form">
           <div class="field">
@@ -2534,7 +2600,7 @@
           <div class="field">
             <label for="eq-phone">${esc(t('customer_phone_label'))}</label>
             <input id="eq-phone" name="customer_phone" type="tel" inputmode="tel" placeholder="+91 9876543210" required />
-            <div class="field-help">${ICONS.lock} ${esc(t('customer_phone_help'))}</div>
+            ${isOwner ? `<div class="field-help">${ICONS.lock} ${esc(t('customer_phone_help'))}</div>` : ''}
           </div>
           <div class="field">
             <label for="eq-product">${esc(t('product_name_label'))}</label>
@@ -2558,15 +2624,16 @@
             <label>${esc(t('enquiry_audio'))}</label>
             ${renderVoicePickerControls('create-eq-voice')}
           </div>
-          <div class="field">
-            <label for="eq-staff">${esc(t('assign_to_label'))}</label>
-            <select id="eq-staff" name="assigned_to">
-              <option value="">${esc(t('assign_later'))}</option>
-              ${activeStaff.map((s) => `<option value="${s.id}">${esc(s.name)} (${esc(s.phone)})</option>`).join('')}
-            </select>
-            <div class="field-help">${esc(t('auto_remind_help'))} <strong>${esc(formatIntervalLabel(state.settings.reminder_interval_minutes))}</strong>.</div>
+          ${assignFieldHtml}
+          <label class="close-now-toggle">
+            <input type="checkbox" id="eq-close-now" name="close_now" />
+            <span>${esc(t('close_immediately_label'))}</span>
+          </label>
+          <div id="eq-closing-notes-wrap" class="field hidden">
+            <label for="eq-closing-notes">${esc(t('closing_notes_label'))}</label>
+            <textarea id="eq-closing-notes" name="completion_notes" placeholder="${esc(t('call_notes_ph'))}"></textarea>
           </div>
-          <button type="submit" class="btn btn-emerald btn-block" id="create-eq-btn">${ICONS.plus} ${esc(t('create_assign_btn'))}</button>
+          <button type="submit" class="btn btn-emerald btn-block" id="create-eq-btn">${ICONS.plus} ${esc(isOwner ? t('create_assign_btn') : t('create_save_btn'))}</button>
         </form>
       </div>
     `;
@@ -2718,6 +2785,10 @@
           <div class="nav-icon-wrap">${ICONS.pipeline}</div>
           <span>${esc(t('nav_pipeline'))}</span>
         </button>
+        <button class="nav-item nav-create ${state.activeTab === 'create' ? 'active' : ''}" data-tab="create">
+          <div class="nav-icon-wrap">${ICONS.plus}</div>
+          <span>${esc(t('nav_new'))}</span>
+        </button>
         <button class="nav-item ${state.activeTab === 'team' ? 'active' : ''}" data-tab="team">
           <div class="nav-icon-wrap">${ICONS.users}</div>
           <span>${esc(t('nav_team'))}</span>
@@ -2743,6 +2814,10 @@
         <button class="nav-item ${state.activeTab === 'leads' ? 'active' : ''}" data-tab="leads">
           <div class="nav-icon-wrap">${ICONS.phone}${leadBadge}</div>
           <span>${esc(t('nav_my_leads'))}</span>
+        </button>
+        <button class="nav-item nav-create ${state.activeTab === 'create' ? 'active' : ''}" data-tab="create">
+          <div class="nav-icon-wrap">${ICONS.plus}</div>
+          <span>${esc(t('nav_new'))}</span>
         </button>
         <button class="nav-item ${state.activeTab === 'completed' ? 'active' : ''}" data-tab="completed">
           <div class="nav-icon-wrap">${ICONS.checkCircle}</div>
@@ -2879,6 +2954,19 @@
     bindCreateThumbs();
     bindVoiceWidget(appEl, 'create-eq-voice', state.createDraftAudio);
 
+    const closeNowCheck = appEl.querySelector('#eq-close-now');
+    const closingWrap = appEl.querySelector('#eq-closing-notes-wrap');
+    const submitBtnLabel = appEl.querySelector('#create-eq-btn');
+    if (closeNowCheck && closingWrap && submitBtnLabel) {
+      closeNowCheck.addEventListener('change', () => {
+        const checked = closeNowCheck.checked;
+        closingWrap.classList.toggle('hidden', !checked);
+        const notesInput = appEl.querySelector('#eq-closing-notes');
+        if (notesInput) notesInput.required = checked;
+        submitBtnLabel.innerHTML = `${ICONS.plus} ${esc(checked ? t('create_close_btn') : state.user.role === 'owner' ? t('create_assign_btn') : t('create_save_btn'))}`;
+      });
+    }
+
     const createForm = appEl.querySelector('#create-eq-form');
     if (createForm) {
       createForm.addEventListener('submit', async (e) => {
@@ -2887,6 +2975,7 @@
         const fd = new FormData(createForm);
         const errBox = appEl.querySelector('#create-eq-error');
         const btn = appEl.querySelector('#create-eq-btn');
+        const closeNow = Boolean(closeNowCheck && closeNowCheck.checked);
         errBox.classList.add('hidden');
         btn.disabled = true;
         btn.textContent = t('creating');
@@ -2900,6 +2989,8 @@
               product_name: fd.get('product_name'),
               description: fd.get('description'),
               assigned_to: assignedVal ? parseInt(assignedVal, 10) : null,
+              close_now: closeNow,
+              completion_notes: closeNow ? String(fd.get('completion_notes') || '').trim() : '',
             },
           });
           if (state.createDraftFiles.length > 0) {
@@ -2913,14 +3004,18 @@
             state.createDraftAudio = [];
           }
           showToast(t('synced'), 'success');
-          state.activeTab = 'pipeline';
-          state.filterStatus = 'all';
+          if (state.user.role === 'sales') {
+            state.activeTab = closeNow ? 'completed' : 'leads';
+          } else {
+            state.activeTab = 'pipeline';
+            state.filterStatus = 'all';
+          }
           await loadAllData();
         } catch (err) {
           errBox.textContent = err.message;
           errBox.classList.remove('hidden');
           btn.disabled = false;
-          btn.innerHTML = `${ICONS.plus} ${esc(t('create_assign_btn'))}`;
+          btn.innerHTML = `${ICONS.plus} ${esc(closeNow ? t('create_close_btn') : state.user.role === 'owner' ? t('create_assign_btn') : t('create_save_btn'))}`;
         }
       });
     }

@@ -101,6 +101,7 @@ async function initDb() {
       call_count INTEGER NOT NULL DEFAULT 0,
       completion_notes TEXT,
       completed_at TEXT,
+      completed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -151,6 +152,12 @@ async function initDb() {
     CREATE INDEX IF NOT EXISTS idx_images_enquiry ON enquiry_images(enquiry_id, category, id ASC);
     CREATE INDEX IF NOT EXISTS idx_audio_enquiry ON enquiry_audio(enquiry_id, category, id ASC);
   `);
+
+  // Safe migration for existing databases created before completed_by existed
+  const eqCols = all('PRAGMA table_info(enquiries)');
+  if (!eqCols.some((c) => c.name === 'completed_by')) {
+    db.run('ALTER TABLE enquiries ADD COLUMN completed_by INTEGER REFERENCES users(id) ON DELETE SET NULL;');
+  }
 
   // Safe migration for existing databases created before preferred_lang existed
   const userCols = all('PRAGMA table_info(users)');
