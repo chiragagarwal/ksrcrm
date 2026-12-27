@@ -257,15 +257,34 @@
     }
     state.navHistory.push(snap);
     if (state.navHistory.length > 20) state.navHistory.shift();
+    try {
+      window.history.pushState({ ksrDepth: state.navHistory.length }, '', window.location.pathname + window.location.search);
+    } catch (_) {}
   }
 
-  async function goBack() {
+  async function goBack(fromPopState = false) {
+    if (!lightboxRoot.classList.contains('hidden')) {
+      closeLightbox();
+      return;
+    }
+    if (!sheetRoot.classList.contains('hidden')) {
+      closeSheet();
+      return;
+    }
     const prev = state.navHistory.pop();
     if (!prev) {
-      state.activeTab = 'dashboard';
-      state.searchQuery = '';
-      await loadAllData();
+      if (state.activeTab !== 'dashboard') {
+        state.activeTab = 'dashboard';
+        state.searchQuery = '';
+        await loadAllData();
+      }
       return;
+    }
+    if (!fromPopState && window.history.length > 1) {
+      // Keep browser history in sync with in-app Back button
+      try {
+        window.history.replaceState({ ksrDepth: state.navHistory.length }, '', window.location.pathname + window.location.search);
+      } catch (_) {}
     }
     state.activeTab = prev.activeTab;
     state.filterStatus = prev.filterStatus;
@@ -278,6 +297,11 @@
     }
     await loadAllData();
   }
+
+  window.addEventListener('popstate', () => {
+    if (!state.user) return;
+    goBack(true);
+  });
 
   function renderScreenBackBar(titleText = '', rightHtml = '') {
     return `
@@ -385,8 +409,7 @@
   }
 
   function langToggleButtonHtml() {
-    const cur = getLang();
-    return `<button type="button" class="lang-toggle" data-toggle-lang title="Switch Language / भाषा बदलें">${cur === 'hi' ? 'EN' : 'हिं'}</button>`;
+    return '';
   }
 
   // ---------------------------------------------------------------------------
@@ -1205,7 +1228,9 @@
   // Boot
   // ---------------------------------------------------------------------------
   async function boot() {
-    document.documentElement.lang = getLang();
+    // Force English (language toggle feature removed)
+    setLang('en');
+    document.documentElement.lang = 'en';
     registerServiceWorker();
     const urlParams = new URLSearchParams(window.location.search);
     if (urlParams.get('enquiry')) {
@@ -2456,17 +2481,6 @@
       </div>
 
       <div class="detail-block">
-        <div class="detail-label">${esc(t('language_label'))}</div>
-        <div class="setting-row">
-          <div style="font-size:12.5px;color:var(--slate-600);">${esc(t('language_sub'))}</div>
-          <div style="display:flex;gap:6px;flex-shrink:0;">
-            <button class="btn ${getLang() === 'en' ? 'btn-primary' : 'btn-secondary'} btn-sm" id="set-lang-en">English</button>
-            <button class="btn ${getLang() === 'hi' ? 'btn-primary' : 'btn-secondary'} btn-sm" id="set-lang-hi">हिन्दी</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="detail-block">
         <div class="detail-label">${esc(t('phone_notifs_section'))}</div>
         <div class="setting-row">
           <div>
@@ -2514,19 +2528,6 @@
         <button class="btn btn-danger-soft" id="set-logout-btn">${esc(t('sign_out'))}</button>
       </div>
     `);
-
-    sheetRoot.querySelector('#set-lang-en').addEventListener('click', async () => {
-      setLang('en');
-      await api('/api/auth/language', { method: 'PATCH', body: { lang: 'en' } }).catch(() => {});
-      render();
-      openSettingsSheet();
-    });
-    sheetRoot.querySelector('#set-lang-hi').addEventListener('click', async () => {
-      setLang('hi');
-      await api('/api/auth/language', { method: 'PATCH', body: { lang: 'hi' } }).catch(() => {});
-      render();
-      openSettingsSheet();
-    });
 
     sheetRoot.querySelector('#set-push-btn').addEventListener('click', () => {
       if (state.pushSubscribed) sendTestPush();
@@ -2638,7 +2639,9 @@
   // Rendering
   // ---------------------------------------------------------------------------
   function render() {
-    document.documentElement.lang = getLang();
+    // Force English (language toggle feature removed)
+    setLang('en');
+    document.documentElement.lang = 'en';
 
     if (!state.user) {
       if (state.authView === 'setup') renderSetupScreen();
@@ -2849,6 +2852,7 @@
   }
 
   function renderCompactEnquiryRow(e) {
+    const isOwner = state.user.role === 'owner';
     const sm = statusMetaFor(e);
     const parts = [itemTypeBadgeText(e)];
     if (e.product_name) parts.push(e.product_name);
@@ -2858,8 +2862,8 @@
     if (e.audio_count > 0) parts.push(`🎤 ${e.audio_count}`);
 
     return `
-      <button type="button" class="compact-row" data-open-id="${e.id}">
-        <div class="compact-row-main">
+      <div class="compact-row">
+        <div class="compact-row-main" data-open-id="${e.id}">
           <div class="compact-row-top">
             <span class="compact-row-name">${esc(itemDisplayTitle(e))}</span>
           </div>
@@ -2867,10 +2871,10 @@
         </div>
         <div class="compact-row-right">
           ${renderStarButtonHtml(e)}
-          <span class="status-pill ${sm.cls}">${esc(sm.label)}</span>
-          <span class="compact-chevron">›</span>
+          <span class="status-pill ${sm.cls}" data-open-id="${e.id}" style="cursor:pointer;">${esc(sm.label)}</span>
+          ${isOwner ? `<button type="button" class="row-del-btn" data-row-delete-id="${e.id}" title="${esc(t('delete'))}" aria-label="${esc(t('delete'))}">${ICONS.trash}</button>` : ''}
         </div>
-      </button>
+      </div>
     `;
   }
 
@@ -2906,10 +2910,16 @@
             </button>
           </div>
 
-          <button type="button" class="owner-team-btn" data-goto-tab="team">
-            ${ICONS.users}
-            <span>${esc(t('manage_team'))}</span>
-          </button>
+          <div class="owner-secondary-row">
+            <button type="button" class="owner-team-btn" data-open-list="pending_actions">
+              <span>${esc(t('pending_actions'))}</span>
+              ${(c.pending_actions || 0) > 0 ? `<span class="mini-pill">${c.pending_actions}</span>` : ''}
+            </button>
+            <button type="button" class="owner-team-btn" data-goto-tab="team">
+              ${ICONS.users}
+              <span>${esc(t('manage_team'))}</span>
+            </button>
+          </div>
         </div>
       `;
     }
@@ -2994,6 +3004,7 @@
   }
 
   function currentListHeading() {
+    if (state.filterStatus === 'pending_actions') return t('pending_actions');
     if (state.filterStatus === 'closure_requested') return t('tile_closure_review');
     if (state.filterStaff === 'unassigned') return t('list_unassigned_enquiries');
     if (state.filterType === 'task') return t('type_tasks');
@@ -3172,16 +3183,18 @@
       <article class="enquiry-card status-${esc(e.status)} ${sm.isOverdue ? 'is-overdue' : ''}">
         <div class="card-clickable" data-open-id="${e.id}">
           <div class="card-top">
-            <div style="min-width:0;">
+            <div style="min-width:0;flex:1;">
               <div style="margin-bottom:4px;"><span class="type-badge ${esc(e.item_type || 'enquiry')}">${esc(itemTypeBadgeText(e))}</span></div>
               <div class="card-customer">${esc(itemDisplayTitle(e))}</div>
               ${e.product_name ? `<div class="card-product">${ICONS.box} ${esc(e.product_name)}</div>` : ''}
             </div>
-            <span class="status-pill ${sm.cls}">${esc(sm.label)}</span>
+            <div class="compact-row-right">
+              ${renderStarButtonHtml(e)}
+              <span class="status-pill ${sm.cls}">${esc(sm.label)}</span>
+            </div>
           </div>
           ${e.description ? `<p class="card-desc" style="margin-top:8px;">${esc(e.description)}</p>` : ''}
         </div>
-        <div style="display:flex;justify-content:flex-end;margin-top:-4px;">${renderStarButtonHtml(e)}</div>
         ${rejBlock}
         ${notesBlock}
         <div class="card-meta-row card-clickable" data-open-id="${e.id}">
@@ -3311,6 +3324,10 @@
             ${renderVoicePickerControls('create-eq-voice')}
           </div>
           ${assignFieldHtml}
+          <label class="close-now-toggle" style="background:var(--amber-50);border-color:#f2cba5;color:var(--amber-700);">
+            <input type="checkbox" id="eq-is-starred" name="is_starred" />
+            <span>★ ${esc(t('mark_priority_star'))}</span>
+          </label>
           <label class="close-now-toggle">
             <input type="checkbox" id="eq-close-now" name="close_now" />
             <span>${esc(isSales ? t('propose_closure_toggle') : t('close_immediately_label'))}</span>
@@ -3497,8 +3514,23 @@
     appEl.querySelector('#banner-enable-push')?.addEventListener('click', () => enablePushNotifications());
     appEl.querySelector('#banner-install-app')?.addEventListener('click', triggerInstall);
 
+    appEl.querySelectorAll('[data-row-delete-id]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const delId = parseInt(btn.dataset.rowDeleteId, 10);
+        if (!window.confirm(`${t('delete_item_confirm')} #${delId}?`)) return;
+        try {
+          await api(`/api/enquiries/${delId}`, { method: 'DELETE' });
+          showToast(t('synced'), 'success');
+          await loadAllData();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+    });
+
     appEl.querySelectorAll('[data-go-back]').forEach((btn) => {
-      btn.addEventListener('click', goBack);
+      btn.addEventListener('click', () => goBack(false));
     });
 
     appEl.querySelectorAll('[data-star-id]').forEach((btn) => {
@@ -3740,6 +3772,7 @@
               reminder_interval_minutes: fd.get('reminder_interval_minutes')
                 ? parseInt(fd.get('reminder_interval_minutes'), 10)
                 : 60,
+              is_starred: fd.get('is_starred') === 'on',
               close_now: closeNow,
               completion_notes: closeNow ? String(fd.get('completion_notes') || '').trim() : '',
             },

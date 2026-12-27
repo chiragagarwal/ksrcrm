@@ -284,6 +284,8 @@ window.KSR_I18N = (() => {
       days_short: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
       no_items_title: 'Nothing here yet',
       no_items_sub: 'Tap + to add a new item.',
+      pending_actions: 'Pending Actions',
+      mark_priority_star: 'Mark as priority (Starred)',
       delete_enquiry_confirm: 'Delete enquiry for',
 
       // Create Enquiry

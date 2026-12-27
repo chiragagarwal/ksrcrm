@@ -80,9 +80,9 @@ body {
   min-height: 100%;
   background: var(--bg);
   color: var(--slate-900);
-  font-family: 'Inter', 'Noto Sans Devanagari', -apple-system, BlinkMacSystemFont, 'Roboto', 'Segoe UI', sans-serif;
-  font-size: 15px;
-  line-height: 1.45;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Roboto', 'Segoe UI', sans-serif;
+  font-size: 13.5px;
+  line-height: 1.4;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -284,8 +284,8 @@ button {
 
 .header-title {
   margin: 0;
-  font-size: 20px;
-  font-weight: 800;
+  font-size: 16.5px;
+  font-weight: 700;
   letter-spacing: -0.02em;
   color: var(--plum-600);
   white-space: nowrap;
@@ -296,10 +296,10 @@ button {
 .header-role {
   display: flex;
   align-items: center;
-  gap: 6px;
-  font-size: 12px;
+  gap: 5px;
+  font-size: 11px;
   color: var(--slate-500);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .role-dot {
@@ -593,7 +593,7 @@ button {
 }
 
 .card-customer {
-  font-size: 16.5px;
+  font-size: 14.5px;
   font-weight: 700;
   color: var(--slate-900);
   letter-spacing: -0.01em;
@@ -603,23 +603,23 @@ button {
 .card-product {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  margin-top: 4px;
-  font-size: 12.5px;
+  gap: 4px;
+  margin-top: 3px;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--slate-700);
   background: var(--slate-100);
-  padding: 3px 9px;
-  border-radius: 7px;
+  padding: 2px 7px;
+  border-radius: 6px;
 }
 
 .status-pill {
-  padding: 4px 9px;
+  padding: 3px 7px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 700;
   text-transform: uppercase;
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -717,11 +717,11 @@ button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
-  min-height: 46px;
-  padding: 0 16px;
-  border-radius: 12px;
-  font-size: 14px;
+  gap: 6px;
+  min-height: 42px;
+  padding: 0 14px;
+  border-radius: 11px;
+  font-size: 13px;
   font-weight: 700;
   transition: transform 0.1s ease, background 0.15s ease, opacity 0.15s ease;
 }
@@ -805,27 +805,27 @@ button {
 
 .section-title {
   margin: 0 0 4px;
-  font-size: 18px;
-  font-weight: 800;
+  font-size: 15.5px;
+  font-weight: 700;
   letter-spacing: -0.02em;
 }
 
 .section-sub {
-  margin: 0 0 16px;
-  font-size: 13px;
+  margin: 0 0 12px;
+  font-size: 12px;
   color: var(--slate-500);
 }
 
 .field {
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 
 .field label {
   display: block;
-  font-size: 12.5px;
+  font-size: 11.5px;
   font-weight: 700;
   color: var(--slate-700);
-  margin-bottom: 6px;
+  margin-bottom: 5px;
 }
 
 .field input,
@@ -833,11 +833,11 @@ button {
 .field textarea {
   width: 100%;
   border: 1.5px solid var(--slate-200);
-  border-radius: 12px;
+  border-radius: 11px;
   background: var(--surface-subtle);
-  padding: 12px 13px;
+  padding: 10px 11px;
   color: var(--slate-900);
-  font-size: 15px;
+  font-size: 13.5px;
   outline: none;
   transition: border-color 0.15s ease, background 0.15s ease;
 }
@@ -1830,8 +1830,8 @@ button {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 14px 15px;
+  gap: 8px;
+  padding: 11px 12px;
   border-bottom: 1px solid var(--slate-100);
   text-align: left;
   transition: background 0.12s ease;
@@ -1848,16 +1848,17 @@ button {
 .compact-row-main {
   min-width: 0;
   flex: 1;
+  cursor: pointer;
 }
 
 .compact-row-top {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .compact-row-name {
-  font-size: 15px;
+  font-size: 13.5px;
   font-weight: 700;
   color: var(--slate-900);
   white-space: nowrap;
@@ -1866,8 +1867,8 @@ button {
 }
 
 .compact-row-sub {
-  margin-top: 3px;
-  font-size: 12.5px;
+  margin-top: 2px;
+  font-size: 11.5px;
   color: var(--slate-500);
   white-space: nowrap;
   overflow: hidden;
@@ -1877,8 +1878,24 @@ button {
 .compact-row-right {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 5px;
   flex-shrink: 0;
+}
+
+.row-del-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--rose-600);
+  background: var(--rose-50);
+  flex-shrink: 0;
+}
+
+.row-del-btn:active {
+  transform: scale(0.9);
+  background: var(--rose-100);
 }
 
 .compact-chevron {
@@ -1967,11 +1984,18 @@ button {
 }
 
 .dash-hero-number {
-  font-size: 46px;
-  font-weight: 800;
+  font-size: 36px;
+  font-weight: 700;
   line-height: 1;
   color: var(--plum-950);
   font-variant-numeric: tabular-nums;
+}
+
+.dash-tile-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--plum-950);
+  line-height: 1.25;
 }
 
 .dash-hero-sub {
@@ -2236,112 +2260,138 @@ button {
   margin-bottom: 12px;
 }
 
-/* Ultra-clean Owner Dashboard */
+/* Ultra-clean Minimalist Owner Dashboard (softer fills, lighter hierarchy) */
 .owner-dash-wrap {
   display: flex;
   flex-direction: column;
   align-items: stretch;
   justify-content: center;
-  gap: 18px;
+  gap: 14px;
   min-height: calc(100dvh - 190px);
-  padding: 18px 4px 12px;
+  padding: 14px 4px 10px;
 }
 
 .owner-big-plus-btn {
   width: 100%;
-  min-height: 180px;
-  border-radius: 28px;
-  background: linear-gradient(145deg, #a65d7f 0%, #834261 100%);
-  color: #ffffff;
+  min-height: 148px;
+  border-radius: 24px;
+  background: var(--plum-50);
+  border: 1.5px solid var(--plum-200);
+  color: var(--plum-700);
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 10px;
-  box-shadow: 0 14px 34px rgba(131, 66, 97, 0.28);
-  transition: transform 0.12s ease, box-shadow 0.15s ease;
+  box-shadow: var(--shadow-sm);
+  transition: transform 0.12s ease, background 0.15s ease;
 }
 
 .owner-big-plus-btn:active {
-  transform: scale(0.97);
+  transform: scale(0.98);
+  background: var(--plum-100);
 }
 
 .owner-big-plus-circle {
-  width: 72px;
-  height: 72px;
+  width: 58px;
+  height: 58px;
   border-radius: 50%;
-  background: rgba(255, 255, 255, 0.2);
+  background: var(--plum-100);
+  color: var(--plum-700);
   display: grid;
   place-items: center;
 }
 
 .owner-big-plus-label {
-  font-size: 18px;
-  font-weight: 800;
-  letter-spacing: -0.01em;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--plum-800);
 }
 
 .owner-small-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 10px;
+  gap: 9px;
 }
 
 .owner-small-btn {
   background: var(--surface);
   border: 1px solid var(--slate-200);
-  border-radius: 18px;
-  padding: 14px 8px;
+  border-radius: 16px;
+  padding: 12px 6px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   text-align: center;
-  box-shadow: var(--shadow-sm);
-  transition: transform 0.12s ease;
+  box-shadow: none;
+  transition: transform 0.12s ease, background 0.15s ease;
 }
 
 .owner-small-btn:active {
-  transform: scale(0.96);
+  transform: scale(0.97);
+  background: var(--plum-50);
 }
 
 .owner-small-count {
-  font-size: 22px;
-  font-weight: 800;
-  line-height: 1.05;
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.1;
   color: var(--plum-900);
   font-variant-numeric: tabular-nums;
 }
 
 .owner-small-label {
-  font-size: 11.5px;
-  font-weight: 700;
+  font-size: 11px;
+  font-weight: 600;
   color: var(--plum-600);
   line-height: 1.2;
 }
 
+.owner-secondary-row {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 9px;
+}
+
 .owner-team-btn {
   width: 100%;
-  min-height: 48px;
-  border-radius: 16px;
-  background: var(--plum-100);
-  color: var(--plum-800);
-  font-size: 14px;
-  font-weight: 700;
+  min-height: 44px;
+  padding: 0 10px;
+  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--slate-200);
+  color: var(--plum-700);
+  font-size: 12.5px;
+  font-weight: 600;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 6px;
 }
 
 .owner-team-btn:active {
   transform: scale(0.98);
+  background: var(--plum-50);
+}
+
+.owner-team-btn .mini-pill {
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--blush-card);
+  color: var(--plum-800);
+  font-size: 10.5px;
+  font-weight: 700;
+  display: grid;
+  place-items: center;
 }
 
 /* Star (Priority) Toggle */
 .star-btn {
-  width: 34px;
-  height: 34px;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
   display: grid;
   place-items: center;

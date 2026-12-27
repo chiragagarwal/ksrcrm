@@ -765,7 +765,8 @@ app.get('/api/enquiries/meta', requireAuth, (req, res) => {
        SUM(CASE WHEN item_type = 'task' AND status != 'completed' THEN 1 ELSE 0 END) AS pending_tasks,
        SUM(CASE WHEN item_type = 'complaint' AND status != 'completed' THEN 1 ELSE 0 END) AS pending_complaints,
        SUM(CASE WHEN is_starred = 1 AND status != 'completed' THEN 1 ELSE 0 END) AS starred_count,
-       SUM(CASE WHEN snooze_status = 'requested' AND status != 'completed' THEN 1 ELSE 0 END) AS snooze_requested_count
+       SUM(CASE WHEN snooze_status = 'requested' AND status != 'completed' THEN 1 ELSE 0 END) AS snooze_requested_count,
+       SUM(CASE WHEN (status = 'closure_requested' OR (snooze_status = 'requested' AND status != 'completed')) THEN 1 ELSE 0 END) AS pending_actions_count
      FROM enquiries ${where}`,
     params
   );
@@ -791,6 +792,7 @@ app.get('/api/enquiries/meta', requireAuth, (req, res) => {
       pending_complaints: Number(counts.pending_complaints || 0),
       starred: Number(counts.starred_count || 0),
       snooze_requested: Number(counts.snooze_requested_count || 0),
+      pending_actions: Number(counts.pending_actions_count || 0),
     },
     products,
     reminder_interval_minutes,
@@ -830,6 +832,8 @@ app.get('/api/enquiries', requireAuth, (req, res) => {
     conditions.push("e.status = 'pending' AND e.reminder_count > 0");
   } else if (req.query.status === 'snooze_requested') {
     conditions.push("e.snooze_status = 'requested' AND e.status != 'completed'");
+  } else if (req.query.status === 'pending_actions') {
+    conditions.push("(e.status = 'closure_requested' OR (e.snooze_status = 'requested' AND e.status != 'completed'))");
   }
 
   if (req.query.starred === '1') {
