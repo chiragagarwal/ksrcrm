@@ -170,6 +170,27 @@ async function notifyOwners({ enquiryId = null, type, title, body, hiTitle = nul
   return results;
 }
 
+/**
+ * Sends a notification to all active business owners and managers.
+ */
+async function notifyOwnersAndManagers({ enquiryId = null, type, title, body, hiTitle = null, hiBody = null, url = null }) {
+  const reviewers = all("SELECT id, preferred_lang FROM users WHERE role IN ('owner', 'manager') AND is_active = 1");
+  const results = [];
+  for (const r of reviewers) {
+    const useHi = r.preferred_lang === 'hi' && hiTitle && hiBody;
+    const res = await notifyUser({
+      userId: r.id,
+      enquiryId,
+      type,
+      title: useHi ? hiTitle : title,
+      body: useHi ? hiBody : body,
+      url,
+    });
+    results.push(res);
+  }
+  return results;
+}
+
 module.exports = {
   initPush,
   getPublicKey,
@@ -177,4 +198,5 @@ module.exports = {
   sendPushToUser,
   notifyUser,
   notifyOwners,
+  notifyOwnersAndManagers,
 };

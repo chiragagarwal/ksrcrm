@@ -24,15 +24,30 @@ const {
   toTelUri,
   isValidPhone,
   parseCookies,
+  parseWeeklyOffDays,
   sanitizeUser,
   serializeEnquiry,
 } = require('./utils');
+
+function isValidHhMm(str) {
+  return typeof str === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(str.trim());
+}
+
+function parseReminderInterval(raw, fallback = 60) {
+  if (raw === undefined || raw === null || raw === '') return fallback;
+  const mins = parseInt(raw, 10);
+  if (Number.isNaN(mins) || mins < 30 || mins > 1440 || mins % 30 !== 0) {
+    return null;
+  }
+  return mins;
+}
 const {
   initPush,
   getPublicKey: getVapidPublicKey,
   getUserSubscriptionCount,
   notifyUser,
   notifyOwners,
+  notifyOwnersAndManagers,
   sendPushToUser,
 } = require('./push');
 const {
@@ -237,7 +252,7 @@ function requireOwnerOrManager(req, res, next) {
   next();
 }
 
-// Common enquiry SQL selector with joined user names + image & audio counts
+// Common enquiry/task/complaint SQL selector with joined user names + image & audio counts
 const ENQUIRY_SELECT = `
   SELECT e.*,
          staff.name AS assigned_to_name,
@@ -245,15 +260,45 @@ const ENQUIRY_SELECT = `
          staff.preferred_lang AS assigned_to_lang,
          creator.name AS created_by_name,
          closer.name AS completed_by_name,
+         proposer.name AS closure_requested_by_name,
+         rejector.name AS rejected_by_name,
+         snoozer.name AS snooze_requested_by_name,
          (SELECT COUNT(*) FROM enquiry_images img WHERE img.enquiry_id = e.id AND img.category = 'enquiry') AS enquiry_image_count,
          (SELECT COUNT(*) FROM enquiry_images img WHERE img.enquiry_id = e.id AND img.category = 'completion') AS completion_image_count,
+         (SELECT COUNT(*) FROM enquiry_images img WHERE img.enquiry_id = e.id AND img.category = 'rejection') AS rejection_image_count,
          (SELECT COUNT(*) FROM enquiry_audio aud WHERE aud.enquiry_id = e.id AND aud.category = 'enquiry') AS enquiry_audio_count,
-         (SELECT COUNT(*) FROM enquiry_audio aud WHERE aud.enquiry_id = e.id AND aud.category = 'completion') AS completion_audio_count
+         (SELECT COUNT(*) FROM enquiry_audio aud WHERE aud.enquiry_id = e.id AND aud.category = 'completion') AS completion_audio_count,
+         (SELECT COUNT(*) FROM enquiry_audio aud WHERE aud.enquiry_id = e.id AND aud.category = 'rejection') AS rejection_audio_count
   FROM enquiries e
   LEFT JOIN users staff ON staff.id = e.assigned_to
   LEFT JOIN users creator ON creator.id = e.created_by
   LEFT JOIN users closer ON closer.id = e.completed_by
+  LEFT JOIN users proposer ON proposer.id = e.closure_requested_by
+  LEFT JOIN users rejector ON rejector.id = e.rejected_by
+  LEFT JOIN users snoozer ON snoozer.id = e.snooze_requested_by
 `;
+
+function itemDisplayName(row) {
+  if (!row) return 'Item';
+  if (row.item_type === 'task') return row.title || 'Misc Task';
+  if (row.item_type === 'complaint') {
+    if (row.title) return row.title;
+    return row.customer_name || row.product_name || 'Complaint';
+  }
+  return row.customer_name || 'Enquiry';
+}
+
+function itemTypeLabelEn(itemType) {
+  if (itemType === 'task') return 'Task';
+  if (itemType === 'complaint') return 'Complaint';
+  return 'Enquiry';
+}
+
+function itemTypeLabelHi(itemType) {
+  if (itemType === 'task') return 'कार्य';
+  if (itemType === 'complaint') return 'शिकायत';
+  return 'इन्क्वायरी';
+}
 
 function getEnquiryById(id) {
   return get(`${ENQUIRY_SELECT} WHERE e.id = ?`, [id]);
@@ -498,7 +543,7 @@ app.get('/api/staff', requireAuth, requireOwnerOrManager, (req, res) => {
   const isOwner = req.user.role === 'owner';
   const roleFilter = isOwner ? "u.role IN ('sales', 'manager')" : "u.role = 'sales'";
   const rows = all(
-    `SELECT u.id, u.name, u.phone, u.role, u.preferred_lang, u.is_active, u.created_at,
+    `SELECT u.id, u.name, u.phone, u.role, u.preferred_lang, u.work_start, u.work_end, u.weekly_off_days, u.is_active, u.created_at,
             COUNT(e.id) AS total_assigned,
             SUM(CASE WHEN e.status = 'pending' THEN 1 ELSE 0 END) AS pending_count,
             SUM(CASE WHEN e.status = 'contacted' THEN 1 ELSE 0 END) AS contacted_count,
@@ -553,15 +598,19 @@ app.post('/api/staff', requireAuth, requireOwnerOrManager, (req, res) => {
     return res.status(409).json({ error: 'A member with this phone number already exists' });
   }
 
+  const workStart = isValidHhMm(req.body.work_start) ? req.body.work_start.trim() : '11:00';
+  const workEnd = isValidHhMm(req.body.work_end) ? req.body.work_end.trim() : '21:00';
+  const weeklyOff = req.body.weekly_off_days !== undefined ? parseWeeklyOffDays(req.body.weekly_off_days) : [2];
+
   const createdAt = nowIso();
   const result = run(
-    `INSERT INTO users (name, phone, role, password_hash, preferred_lang, is_active, created_at)
-     VALUES (?, ?, ?, ?, 'en', 1, ?)`,
-    [name, phone, requestedRole, bcrypt.hashSync(password, 10), createdAt]
+    `INSERT INTO users (name, phone, role, password_hash, preferred_lang, work_start, work_end, weekly_off_days, is_active, created_at)
+     VALUES (?, ?, ?, ?, 'en', ?, ?, ?, 1, ?)`,
+    [name, phone, requestedRole, bcrypt.hashSync(password, 10), workStart, workEnd, JSON.stringify(weeklyOff), createdAt]
   );
 
   const created = get(
-    'SELECT id, name, phone, role, preferred_lang, is_active, created_at FROM users WHERE id = ?',
+    'SELECT id, name, phone, role, preferred_lang, work_start, work_end, weekly_off_days, is_active, created_at FROM users WHERE id = ?',
     [result.lastInsertRowid]
   );
   res.status(201).json({
@@ -624,6 +673,27 @@ app.patch('/api/staff/:id', requireAuth, requireOwnerOrManager, (req, res) => {
     params.push(req.body.is_active ? 1 : 0);
   }
 
+  if (req.body.work_start !== undefined) {
+    if (!isValidHhMm(req.body.work_start)) {
+      return res.status(400).json({ error: 'Work start time must be HH:MM (24h)' });
+    }
+    updates.push('work_start = ?');
+    params.push(req.body.work_start.trim());
+  }
+
+  if (req.body.work_end !== undefined) {
+    if (!isValidHhMm(req.body.work_end)) {
+      return res.status(400).json({ error: 'Work end time must be HH:MM (24h)' });
+    }
+    updates.push('work_end = ?');
+    params.push(req.body.work_end.trim());
+  }
+
+  if (req.body.weekly_off_days !== undefined) {
+    updates.push('weekly_off_days = ?');
+    params.push(JSON.stringify(parseWeeklyOffDays(req.body.weekly_off_days)));
+  }
+
   if (typeof req.body.password === 'string' && req.body.password.trim().length > 0) {
     const pw = req.body.password.trim();
     if (pw.length < 4) {
@@ -639,7 +709,7 @@ app.patch('/api/staff/:id', requireAuth, requireOwnerOrManager, (req, res) => {
   }
 
   const updated = get(
-    'SELECT id, name, phone, role, preferred_lang, is_active, created_at FROM users WHERE id = ?',
+    'SELECT id, name, phone, role, preferred_lang, work_start, work_end, weekly_off_days, is_active, created_at FROM users WHERE id = ?',
     [staffId]
   );
   res.json(sanitizeUser(updated));
@@ -684,15 +754,24 @@ app.get('/api/enquiries/meta', requireAuth, (req, res) => {
        COUNT(*) AS total,
        SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
        SUM(CASE WHEN status = 'contacted' THEN 1 ELSE 0 END) AS contacted,
+       SUM(CASE WHEN status = 'closure_requested' THEN 1 ELSE 0 END) AS closure_requested,
        SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) AS completed,
        SUM(CASE WHEN status = 'pending' AND assigned_to IS NULL THEN 1 ELSE 0 END) AS unassigned,
-       SUM(CASE WHEN status = 'pending' AND reminder_count > 0 THEN 1 ELSE 0 END) AS overdue
+       SUM(CASE WHEN status = 'pending' AND reminder_count > 0 THEN 1 ELSE 0 END) AS overdue,
+       SUM(CASE WHEN item_type = 'enquiry' THEN 1 ELSE 0 END) AS enquiry_count,
+       SUM(CASE WHEN item_type = 'task' THEN 1 ELSE 0 END) AS task_count,
+       SUM(CASE WHEN item_type = 'complaint' THEN 1 ELSE 0 END) AS complaint_count,
+       SUM(CASE WHEN item_type = 'enquiry' AND status != 'completed' THEN 1 ELSE 0 END) AS pending_enquiries,
+       SUM(CASE WHEN item_type = 'task' AND status != 'completed' THEN 1 ELSE 0 END) AS pending_tasks,
+       SUM(CASE WHEN item_type = 'complaint' AND status != 'completed' THEN 1 ELSE 0 END) AS pending_complaints,
+       SUM(CASE WHEN is_starred = 1 AND status != 'completed' THEN 1 ELSE 0 END) AS starred_count,
+       SUM(CASE WHEN snooze_status = 'requested' AND status != 'completed' THEN 1 ELSE 0 END) AS snooze_requested_count
      FROM enquiries ${where}`,
     params
   );
 
   const products = all(
-    `SELECT DISTINCT product_name FROM enquiries ORDER BY created_at DESC LIMIT 30`
+    `SELECT DISTINCT product_name FROM enquiries WHERE product_name != '' ORDER BY created_at DESC LIMIT 30`
   ).map((r) => r.product_name);
 
   res.json({
@@ -700,9 +779,18 @@ app.get('/api/enquiries/meta', requireAuth, (req, res) => {
       total: Number(counts.total || 0),
       pending: Number(counts.pending || 0),
       contacted: Number(counts.contacted || 0),
+      closure_requested: Number(counts.closure_requested || 0),
       completed: Number(counts.completed || 0),
       unassigned: Number(counts.unassigned || 0),
       overdue: Number(counts.overdue || 0),
+      enquiries: Number(counts.enquiry_count || 0),
+      tasks: Number(counts.task_count || 0),
+      complaints: Number(counts.complaint_count || 0),
+      pending_enquiries: Number(counts.pending_enquiries || 0),
+      pending_tasks: Number(counts.pending_tasks || 0),
+      pending_complaints: Number(counts.pending_complaints || 0),
+      starred: Number(counts.starred_count || 0),
+      snooze_requested: Number(counts.snooze_requested_count || 0),
     },
     products,
     reminder_interval_minutes,
@@ -728,27 +816,38 @@ app.get('/api/enquiries', requireAuth, (req, res) => {
     }
   }
 
-  if (req.query.status && ['pending', 'contacted', 'completed'].includes(req.query.status)) {
+  if (req.query.item_type && ['enquiry', 'task', 'complaint'].includes(req.query.item_type)) {
+    conditions.push('e.item_type = ?');
+    params.push(req.query.item_type);
+  }
+
+  if (req.query.status && ['pending', 'contacted', 'closure_requested', 'completed'].includes(req.query.status)) {
     conditions.push('e.status = ?');
     params.push(req.query.status);
   } else if (req.query.status === 'active') {
-    conditions.push("e.status IN ('pending', 'contacted')");
+    conditions.push("e.status IN ('pending', 'contacted', 'closure_requested')");
   } else if (req.query.status === 'overdue') {
     conditions.push("e.status = 'pending' AND e.reminder_count > 0");
+  } else if (req.query.status === 'snooze_requested') {
+    conditions.push("e.snooze_status = 'requested' AND e.status != 'completed'");
+  }
+
+  if (req.query.starred === '1') {
+    conditions.push('e.is_starred = 1');
   }
 
   if (req.query.search && String(req.query.search).trim()) {
     const q = `%${String(req.query.search).trim().toLowerCase()}%`;
     if (isPrivileged) {
       conditions.push(
-        '(LOWER(e.customer_name) LIKE ? OR LOWER(e.product_name) LIKE ? OR LOWER(e.description) LIKE ? OR e.customer_phone LIKE ?)'
+        "(LOWER(COALESCE(e.title,'')) LIKE ? OR LOWER(e.customer_name) LIKE ? OR LOWER(e.product_name) LIKE ? OR LOWER(e.description) LIKE ? OR e.customer_phone LIKE ?)"
       );
-      params.push(q, q, q, q);
+      params.push(q, q, q, q, q);
     } else {
       conditions.push(
-        '(LOWER(e.customer_name) LIKE ? OR LOWER(e.product_name) LIKE ? OR LOWER(e.description) LIKE ?)'
+        "(LOWER(COALESCE(e.title,'')) LIKE ? OR LOWER(e.customer_name) LIKE ? OR LOWER(e.product_name) LIKE ? OR LOWER(e.description) LIKE ?)"
       );
-      params.push(q, q, q);
+      params.push(q, q, q, q);
     }
   }
 
@@ -757,7 +856,9 @@ app.get('/api/enquiries', requireAuth, (req, res) => {
     `${ENQUIRY_SELECT}
      ${where}
      ORDER BY
-       CASE e.status WHEN 'pending' THEN 0 WHEN 'contacted' THEN 1 ELSE 2 END ASC,
+       CASE WHEN e.status = 'completed' THEN 1 ELSE 0 END ASC,
+       e.is_starred DESC,
+       CASE e.status WHEN 'closure_requested' THEN 0 WHEN 'pending' THEN 1 WHEN 'contacted' THEN 2 ELSE 3 END ASC,
        e.reminder_count DESC,
        e.updated_at DESC`,
     params
@@ -794,38 +895,81 @@ app.get('/api/enquiries/:id', requireAuth, (req, res) => {
     call_logs: callLogs,
     enquiry_images: images.filter((i) => i.category === 'enquiry'),
     completion_images: images.filter((i) => i.category === 'completion'),
+    rejection_images: images.filter((i) => i.category === 'rejection'),
     enquiry_audio: audio.filter((a) => a.category === 'enquiry'),
     completion_audio: audio.filter((a) => a.category === 'completion'),
+    rejection_audio: audio.filter((a) => a.category === 'rejection'),
   });
 });
 
 app.post('/api/enquiries', requireAuth, async (req, res) => {
+  const itemType = ['enquiry', 'task', 'complaint'].includes(req.body.item_type)
+    ? req.body.item_type
+    : 'enquiry';
+  const title = String(req.body.title || '').trim();
+  const complaintCategory =
+    itemType === 'complaint'
+      ? req.body.complaint_category === 'customer'
+        ? 'customer'
+        : 'internal'
+      : null;
+
   const customerName = String(req.body.customer_name || '').trim();
-  const customerPhone = normalizePhone(req.body.customer_phone || '');
+  const customerPhone = req.body.customer_phone ? normalizePhone(String(req.body.customer_phone)) : '';
   const productName = String(req.body.product_name || '').trim();
   const description = String(req.body.description || '').trim();
   const assignedToRaw = req.body.assigned_to;
   const closeNow = Boolean(req.body.close_now);
   const completionNotes = String(req.body.completion_notes || '').trim();
+  const isStarred = req.body.is_starred ? 1 : 0;
 
-  if (!customerName) {
-    return res.status(400).json({ error: 'Customer name is required' });
+  let reminderInterval = 60; // Default 1 hour
+  if (req.user.role === 'owner' || req.user.role === 'manager') {
+    const parsedInterval = parseReminderInterval(req.body.reminder_interval_minutes, 60);
+    if (parsedInterval === null) {
+      return res.status(400).json({ error: 'Reminder frequency must be in 30-minute intervals between 0.5 and 24 hours.' });
+    }
+    reminderInterval = parsedInterval;
   }
-  if (!isValidPhone(customerPhone)) {
-    return res.status(400).json({ error: 'Valid customer phone number is required' });
+
+  // Type-specific validation
+  if (itemType === 'enquiry') {
+    if (!customerName) {
+      return res.status(400).json({ error: 'Customer name is required' });
+    }
+    if (!isValidPhone(customerPhone)) {
+      return res.status(400).json({ error: 'Valid customer phone number is required' });
+    }
+    if (!productName) {
+      return res.status(400).json({ error: 'Product name is required' });
+    }
+  } else if (itemType === 'task') {
+    if (!title) {
+      return res.status(400).json({ error: 'Task title is required' });
+    }
+  } else if (itemType === 'complaint') {
+    if (!title && !description) {
+      return res.status(400).json({ error: 'Complaint title or description is required' });
+    }
+    if (complaintCategory === 'customer') {
+      if (!customerName) {
+        return res.status(400).json({ error: 'Customer name is required for customer complaints' });
+      }
+      if (!isValidPhone(customerPhone)) {
+        return res.status(400).json({ error: 'Valid customer phone number is required' });
+      }
+    }
   }
-  if (!productName) {
-    return res.status(400).json({ error: 'Product name is required' });
-  }
+
   if (closeNow && completionNotes.length < 3) {
-    return res.status(400).json({ error: 'Please add call/closing notes when closing immediately' });
+    return res.status(400).json({ error: 'Please add notes when closing / proposing closure' });
   }
 
   let assignedTo = null;
   let assignedStaff = null;
 
   if (req.user.role === 'sales') {
-    // Sales members logging direct enquiries are always assigned to themselves
+    // Sales members logging direct items are always assigned to themselves
     assignedTo = req.user.id;
     assignedStaff = req.user;
   } else if (assignedToRaw !== undefined && assignedToRaw !== null && assignedToRaw !== '') {
@@ -846,14 +990,23 @@ app.post('/api/enquiries', requireAuth, async (req, res) => {
   }
 
   const createdAt = nowIso();
-  const status = closeNow ? 'completed' : 'pending';
+  // IMPORTANT: Sales members CANNOT directly close any request — close_now becomes closure_requested!
+  const salesProposingClosure = closeNow && req.user.role === 'sales';
+  const status = closeNow ? (salesProposingClosure ? 'closure_requested' : 'completed') : 'pending';
+
   const result = run(
     `INSERT INTO enquiries (
+       item_type, title, complaint_category,
        customer_name, customer_phone, product_name, description, status,
        assigned_to, created_by, assigned_at, last_reminder_at, reminder_count,
-       call_count, completion_notes, completed_at, completed_by, created_at, updated_at
-     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, ?, ?, ?, ?, ?)`,
+       reminder_interval_minutes, is_starred,
+       call_count, completion_notes, completed_at, completed_by,
+       closure_requested_at, closure_requested_by, created_at, updated_at
+     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
     [
+      itemType,
+      title || null,
+      complaintCategory,
       customerName,
       customerPhone,
       productName,
@@ -862,34 +1015,52 @@ app.post('/api/enquiries', requireAuth, async (req, res) => {
       assignedTo,
       req.user.id,
       assignedTo ? createdAt : null,
+      reminderInterval,
+      isStarred,
       closeNow ? completionNotes : null,
-      closeNow ? createdAt : null,
-      closeNow ? req.user.id : null,
+      closeNow && !salesProposingClosure ? createdAt : null,
+      closeNow && !salesProposingClosure ? req.user.id : null,
+      salesProposingClosure ? createdAt : null,
+      salesProposingClosure ? req.user.id : null,
       createdAt,
       createdAt,
     ]
   );
 
   const enquiryId = result.lastInsertRowid;
+  const labelEn = itemTypeLabelEn(itemType);
+  const labelHi = itemTypeLabelHi(itemType);
+  const nameText = itemDisplayName({ item_type: itemType, title, customer_name: customerName, product_name: productName });
 
-  // Notify assigned sales member if someone else assigned it and it's not already closed
-  if (assignedStaff && assignedStaff.id !== req.user.id && !closeNow) {
+  // Notify assigned member if someone else assigned it and it's not already closed
+  if (assignedStaff && assignedStaff.id !== req.user.id && status === 'pending') {
     const isHi = assignedStaff.preferred_lang === 'hi';
     await notifyUser({
       userId: assignedStaff.id,
       enquiryId,
       type: 'assigned',
-      title: isHi ? 'नई इन्क्वायरी असाइन हुई' : 'New Enquiry Assigned',
+      title: isHi ? `नया ${labelHi} असाइन हुआ` : `New ${labelEn} Assigned`,
       body: isHi
-        ? `${customerName} — ${productName}। खोलने और कॉल करने के लिए टैप करें।`
-        : `${customerName} — ${productName}. Tap to open and call now.`,
+        ? `${nameText}${productName ? ` — ${productName}` : ''}। खोलने के लिए टैप करें।`
+        : `${nameText}${productName ? ` — ${productName}` : ''}. Tap to open.`,
       url: `/?enquiry=${enquiryId}`,
-      actions: [{ action: 'open', title: isHi ? 'खोलें और कॉल करें' : 'Open & Call' }],
+      actions: [{ action: 'open', title: isHi ? 'खोलें' : 'Open' }],
     });
   }
 
-  // Notify business owner(s) whenever a sales member or manager logs a direct/on-behalf enquiry
-  if (req.user.role === 'sales' || req.user.role === 'manager') {
+  // Notify reviewers (owner, plus managers for closure requests)
+  if (salesProposingClosure) {
+    const shortNotes = completionNotes.length > 100 ? `${completionNotes.slice(0, 97)}...` : completionNotes;
+    await notifyOwnersAndManagers({
+      enquiryId,
+      type: 'closure_requested',
+      title: `Closure Requested (${labelEn})`,
+      body: `${req.user.name} logged & requested closure for ${nameText}: ${shortNotes}`,
+      hiTitle: `समाप्ति अनुरोध (${labelHi})`,
+      hiBody: `${req.user.name} ने ${nameText} के लिए समाप्ति का अनुरोध किया: ${shortNotes}`,
+      url: `/?enquiry=${enquiryId}`,
+    });
+  } else if (req.user.role === 'sales' || req.user.role === 'manager') {
     const onBehalf =
       req.user.role === 'manager' && assignedStaff && assignedStaff.id !== req.user.id
         ? assignedStaff.name
@@ -899,28 +1070,28 @@ app.post('/api/enquiries', requireAuth, async (req, res) => {
       await notifyOwners({
         enquiryId,
         type: 'completed',
-        title: 'Direct Enquiry Logged & Closed',
+        title: `${labelEn} Logged & Closed`,
         body: onBehalf
-          ? `${req.user.name} logged & closed ${customerName} (${productName}) for ${onBehalf}: ${shortNotes}`
-          : `${req.user.name} logged & closed ${customerName} (${productName}): ${shortNotes}`,
-        hiTitle: 'सीधी इन्क्वायरी दर्ज व पूर्ण',
+          ? `${req.user.name} logged & closed ${nameText} for ${onBehalf}: ${shortNotes}`
+          : `${req.user.name} logged & closed ${nameText}: ${shortNotes}`,
+        hiTitle: `${labelHi} दर्ज व पूर्ण`,
         hiBody: onBehalf
-          ? `${req.user.name} ने ${onBehalf} की ओर से ${customerName} (${productName}) दर्ज कर पूर्ण की: ${shortNotes}`
-          : `${req.user.name} ने ${customerName} (${productName}) दर्ज कर पूर्ण की: ${shortNotes}`,
+          ? `${req.user.name} ने ${onBehalf} की ओर से ${nameText} दर्ज कर पूर्ण किया: ${shortNotes}`
+          : `${req.user.name} ने ${nameText} दर्ज कर पूर्ण किया: ${shortNotes}`,
         url: `/?enquiry=${enquiryId}`,
       });
     } else {
       await notifyOwners({
         enquiryId,
         type: 'assigned',
-        title: 'Direct Enquiry Logged',
+        title: `Direct ${labelEn} Logged`,
         body: onBehalf
-          ? `${req.user.name} added ${customerName} (${productName}) on behalf of ${onBehalf}.`
-          : `${req.user.name} added a direct enquiry: ${customerName} (${productName}).`,
-        hiTitle: 'सीधी इन्क्वायरी दर्ज हुई',
+          ? `${req.user.name} added ${nameText} on behalf of ${onBehalf}.`
+          : `${req.user.name} added ${nameText}.`,
+        hiTitle: `नया ${labelHi} दर्ज हुआ`,
         hiBody: onBehalf
-          ? `${req.user.name} ने ${onBehalf} की ओर से ${customerName} (${productName}) जोड़ा।`
-          : `${req.user.name} ने सीधी इन्क्वायरी जोड़ी: ${customerName} (${productName})।`,
+          ? `${req.user.name} ने ${onBehalf} की ओर से ${nameText} जोड़ा।`
+          : `${req.user.name} ने ${nameText} जोड़ा।`,
         url: `/?enquiry=${enquiryId}`,
       });
     }
@@ -940,12 +1111,12 @@ app.patch('/api/enquiries/:id', requireAuth, requireOwnerOrManager, async (req, 
 
   const isOwner = req.user.role === 'owner';
 
-  // Managers may ONLY assign/reassign enquiries — never modify enquiry details
+  // Managers may ONLY assign/reassign enquiries — never modify details
   if (!isOwner) {
-    const forbiddenFields = ['customer_name', 'customer_phone', 'product_name', 'description'];
+    const forbiddenFields = ['customer_name', 'customer_phone', 'product_name', 'description', 'title', 'complaint_category'];
     if (forbiddenFields.some((f) => req.body[f] !== undefined)) {
       return res.status(403).json({
-        error: 'Managers can assign or reassign enquiries, but cannot modify enquiry details',
+        error: 'Managers can assign or reassign items, but cannot modify item details',
       });
     }
   }
@@ -955,21 +1126,35 @@ app.patch('/api/enquiries/:id', requireAuth, requireOwnerOrManager, async (req, 
   const updatedAt = nowIso();
   let newlyAssignedStaff = null;
 
+  if (isOwner && typeof req.body.title === 'string') {
+    updates.push('title = ?');
+    params.push(req.body.title.trim() || null);
+  }
   if (isOwner && typeof req.body.customer_name === 'string') {
     const val = req.body.customer_name.trim();
-    if (!val) return res.status(400).json({ error: 'Customer name cannot be empty' });
+    if (!val && existing.item_type === 'enquiry') {
+      return res.status(400).json({ error: 'Customer name cannot be empty' });
+    }
     updates.push('customer_name = ?');
     params.push(val);
   }
   if (isOwner && typeof req.body.customer_phone === 'string') {
-    const norm = normalizePhone(req.body.customer_phone);
-    if (!isValidPhone(norm)) return res.status(400).json({ error: 'Valid phone number required' });
-    updates.push('customer_phone = ?');
-    params.push(norm);
+    const raw = req.body.customer_phone.trim();
+    if (raw) {
+      const norm = normalizePhone(raw);
+      if (!isValidPhone(norm)) return res.status(400).json({ error: 'Valid phone number required' });
+      updates.push('customer_phone = ?');
+      params.push(norm);
+    } else if (existing.item_type !== 'enquiry') {
+      updates.push('customer_phone = ?');
+      params.push('');
+    }
   }
   if (isOwner && typeof req.body.product_name === 'string') {
     const val = req.body.product_name.trim();
-    if (!val) return res.status(400).json({ error: 'Product name cannot be empty' });
+    if (!val && existing.item_type === 'enquiry') {
+      return res.status(400).json({ error: 'Product name cannot be empty' });
+    }
     updates.push('product_name = ?');
     params.push(val);
   }
@@ -978,17 +1163,34 @@ app.patch('/api/enquiries/:id', requireAuth, requireOwnerOrManager, async (req, 
     params.push(req.body.description.trim());
   }
 
+  if (req.body.reminder_interval_minutes !== undefined) {
+    const parsedInterval = parseReminderInterval(req.body.reminder_interval_minutes, 60);
+    if (parsedInterval === null) {
+      return res.status(400).json({ error: 'Reminder frequency must be in 30-minute intervals between 0.5 and 24 hours.' });
+    }
+    updates.push('reminder_interval_minutes = ?');
+    params.push(parsedInterval);
+  }
+
+  if (typeof req.body.is_starred === 'boolean') {
+    updates.push('is_starred = ?');
+    params.push(req.body.is_starred ? 1 : 0);
+  }
+
   if (req.body.assigned_to !== undefined) {
     if (req.body.assigned_to === null || req.body.assigned_to === '') {
       updates.push('assigned_to = NULL', 'assigned_at = NULL', 'last_reminder_at = NULL', 'reminder_count = 0');
     } else {
       const nextStaffId = parseInt(req.body.assigned_to, 10);
+      const allowedRoles = existing.item_type === 'enquiry' && !isOwner
+        ? "role = 'sales'"
+        : "role IN ('sales', 'manager')";
       const staff = get(
-        "SELECT id, name, preferred_lang, is_active FROM users WHERE id = ? AND role = 'sales'",
+        `SELECT id, name, role, preferred_lang, is_active FROM users WHERE id = ? AND ${allowedRoles}`,
         [nextStaffId]
       );
       if (!staff || !staff.is_active) {
-        return res.status(400).json({ error: 'Selected sales member is invalid or inactive' });
+        return res.status(400).json({ error: 'Selected team member is invalid or inactive' });
       }
       updates.push('assigned_to = ?');
       params.push(nextStaffId);
@@ -1011,16 +1213,17 @@ app.patch('/api/enquiries/:id', requireAuth, requireOwnerOrManager, async (req, 
 
   if (newlyAssignedStaff && updated.status !== 'completed') {
     const isHi = newlyAssignedStaff.preferred_lang === 'hi';
+    const labelEn = itemTypeLabelEn(updated.item_type);
+    const labelHi = itemTypeLabelHi(updated.item_type);
+    const nameText = itemDisplayName(updated);
     await notifyUser({
       userId: newlyAssignedStaff.id,
       enquiryId: id,
       type: existing.assigned_to ? 'reassigned' : 'assigned',
-      title: isHi
-        ? existing.assigned_to ? 'इन्क्वायरी आपको सौंपी गई' : 'नई इन्क्वायरी असाइन हुई'
-        : existing.assigned_to ? 'Enquiry Assigned to You' : 'New Enquiry Assigned',
+      title: isHi ? `${labelHi} आपको सौंपा गया` : `${labelEn} Assigned to You`,
       body: isHi
-        ? `${updated.customer_name} — ${updated.product_name}। खोलने और कॉल करने के लिए टैप करें।`
-        : `${updated.customer_name} — ${updated.product_name}. Tap to open and call now.`,
+        ? `${nameText}${updated.product_name ? ` — ${updated.product_name}` : ''}। खोलने के लिए टैप करें।`
+        : `${nameText}${updated.product_name ? ` — ${updated.product_name}` : ''}. Tap to open.`,
       url: `/?enquiry=${id}`,
     });
   }
@@ -1060,7 +1263,9 @@ app.post(
   },
   (req, res) => {
     const enquiryId = parseInt(req.params.id, 10);
-    const category = req.body.category === 'completion' ? 'completion' : 'enquiry';
+    const category = ['completion', 'rejection'].includes(req.body.category)
+      ? req.body.category
+      : 'enquiry';
     const files = req.files || [];
 
     if (!files.length) {
@@ -1072,7 +1277,7 @@ app.post(
     const enquiry = get('SELECT id, assigned_to, created_by FROM enquiries WHERE id = ?', [enquiryId]);
     if (!enquiry) {
       cleanupFiles();
-      return res.status(404).json({ error: 'Enquiry not found' });
+      return res.status(404).json({ error: 'Item not found' });
     }
 
     const isOwner = req.user.role === 'owner';
@@ -1081,8 +1286,8 @@ app.post(
     const isAssigned = enquiry.assigned_to === req.user.id;
     const allowed =
       isOwner ||
-      (isManager && (category === 'completion' || isCreator)) ||
-      (req.user.role === 'sales' && (isAssigned || isCreator) && (category === 'completion' || isCreator));
+      (isManager && (category === 'completion' || category === 'rejection' || isCreator)) ||
+      (req.user.role === 'sales' && category !== 'rejection' && (isAssigned || isCreator) && (category === 'completion' || isCreator));
     if (!allowed) {
       cleanupFiles();
       return res.status(403).json({ error: 'Permission denied to upload images for this enquiry' });
@@ -1196,7 +1401,9 @@ app.post(
   },
   (req, res) => {
     const enquiryId = parseInt(req.params.id, 10);
-    const category = req.body.category === 'completion' ? 'completion' : 'enquiry';
+    const category = ['completion', 'rejection'].includes(req.body.category)
+      ? req.body.category
+      : 'enquiry';
     const files = req.files || [];
 
     if (!files.length) {
@@ -1208,7 +1415,7 @@ app.post(
     const enquiry = get('SELECT id, assigned_to, created_by FROM enquiries WHERE id = ?', [enquiryId]);
     if (!enquiry) {
       cleanupFiles();
-      return res.status(404).json({ error: 'Enquiry not found' });
+      return res.status(404).json({ error: 'Item not found' });
     }
 
     const isOwner = req.user.role === 'owner';
@@ -1217,8 +1424,8 @@ app.post(
     const isAssigned = enquiry.assigned_to === req.user.id;
     const allowed =
       isOwner ||
-      (isManager && (category === 'completion' || isCreator)) ||
-      (req.user.role === 'sales' && (isAssigned || isCreator) && (category === 'completion' || isCreator));
+      (isManager && (category === 'completion' || category === 'rejection' || isCreator)) ||
+      (req.user.role === 'sales' && category !== 'rejection' && (isAssigned || isCreator) && (category === 'completion' || isCreator));
     if (!allowed) {
       cleanupFiles();
       return res.status(403).json({ error: 'Permission denied to upload voice notes for this enquiry' });
@@ -1447,12 +1654,12 @@ app.post('/api/enquiries/:id/complete', requireAuth, async (req, res) => {
   const notes = String(req.body.notes || '').trim();
 
   if (!notes || notes.length < 3) {
-    return res.status(400).json({ error: 'Please add call notes before marking complete' });
+    return res.status(400).json({ error: 'Please add notes before closing or proposing closure' });
   }
 
   const enquiry = getEnquiryById(id);
   if (!enquiry) {
-    return res.status(404).json({ error: 'Enquiry not found' });
+    return res.status(404).json({ error: 'Item not found' });
   }
   const canComplete =
     req.user.role === 'owner' ||
@@ -1460,10 +1667,44 @@ app.post('/api/enquiries/:id/complete', requireAuth, async (req, res) => {
     enquiry.assigned_to === req.user.id ||
     enquiry.created_by === req.user.id;
   if (!canComplete) {
-    return res.status(403).json({ error: 'You are not assigned to this enquiry' });
+    return res.status(403).json({ error: 'You are not assigned to this item' });
   }
 
-  const completedAt = nowIso();
+  const now = nowIso();
+  const labelEn = itemTypeLabelEn(enquiry.item_type);
+  const labelHi = itemTypeLabelHi(enquiry.item_type);
+  const nameText = itemDisplayName(enquiry);
+  const shortNotes = notes.length > 120 ? `${notes.slice(0, 117)}...` : notes;
+
+  // IMPORTANT: Sales members CANNOT directly close any request — they PROPOSE closure!
+  if (req.user.role === 'sales') {
+    run(
+      `UPDATE enquiries
+       SET status = 'closure_requested',
+           completion_notes = ?,
+           closure_requested_at = ?,
+           closure_requested_by = ?,
+           updated_at = ?
+       WHERE id = ?`,
+      [notes, now, req.user.id, now, id]
+    );
+
+    await notifyOwnersAndManagers({
+      enquiryId: id,
+      type: 'closure_requested',
+      title: `Closure Requested (${labelEn})`,
+      body: `${req.user.name} requested to close ${nameText}: ${shortNotes}`,
+      hiTitle: `समाप्ति अनुरोध (${labelHi})`,
+      hiBody: `${req.user.name} ने ${nameText} को बंद करने का अनुरोध किया: ${shortNotes}`,
+      url: `/?enquiry=${id}`,
+    });
+
+    const updated = getEnquiryById(id);
+    const { reminder_interval_minutes } = getPublicSettings();
+    return res.json(serializeEnquiry(updated, req.user, reminder_interval_minutes));
+  }
+
+  // Owner & Manager can close directly
   run(
     `UPDATE enquiries
      SET status = 'completed',
@@ -1472,28 +1713,300 @@ app.post('/api/enquiries/:id/complete', requireAuth, async (req, res) => {
          completed_by = ?,
          updated_at = ?
      WHERE id = ?`,
-    [notes, completedAt, req.user.id, completedAt, id]
+    [notes, now, req.user.id, now, id]
   );
 
-  if (req.user.role === 'sales' || req.user.role === 'manager') {
-    const shortNotes = notes.length > 120 ? `${notes.slice(0, 117)}...` : notes;
+  if (req.user.role === 'manager') {
     const onBehalf =
-      req.user.role === 'manager' && enquiry.assigned_to && enquiry.assigned_to !== req.user.id
+      enquiry.assigned_to && enquiry.assigned_to !== req.user.id
         ? enquiry.assigned_to_name
         : null;
     await notifyOwners({
       enquiryId: id,
       type: 'completed',
-      title: 'Call Completed',
+      title: `${labelEn} Completed`,
       body: onBehalf
-        ? `${req.user.name} closed ${enquiry.customer_name} (${enquiry.product_name}) on behalf of ${onBehalf}: ${shortNotes}`
-        : `${req.user.name} completed ${enquiry.customer_name} (${enquiry.product_name}): ${shortNotes}`,
-      hiTitle: 'कॉल पूर्ण हुई',
+        ? `${req.user.name} closed ${nameText} on behalf of ${onBehalf}: ${shortNotes}`
+        : `${req.user.name} closed ${nameText}: ${shortNotes}`,
+      hiTitle: `${labelHi} पूर्ण हुआ`,
       hiBody: onBehalf
-        ? `${req.user.name} ने ${onBehalf} की ओर से ${enquiry.customer_name} (${enquiry.product_name}) पूर्ण की: ${shortNotes}`
-        : `${req.user.name} ने ${enquiry.customer_name} (${enquiry.product_name}) की कॉल पूरी की: ${shortNotes}`,
+        ? `${req.user.name} ने ${onBehalf} की ओर से ${nameText} पूर्ण किया: ${shortNotes}`
+        : `${req.user.name} ने ${nameText} पूर्ण किया: ${shortNotes}`,
       url: `/?enquiry=${id}`,
     });
+  }
+
+  const updated = getEnquiryById(id);
+  const { reminder_interval_minutes } = getPublicSettings();
+  res.json(serializeEnquiry(updated, req.user, reminder_interval_minutes));
+});
+
+// Toggle or set Star (priority) on any task/enquiry/complaint
+app.post('/api/enquiries/:id/star', requireAuth, (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const existing = get('SELECT id, is_starred, assigned_to, created_by FROM enquiries WHERE id = ?', [id]);
+  if (!existing) {
+    return res.status(404).json({ error: 'Item not found' });
+  }
+  if (req.user.role === 'sales' && existing.assigned_to !== req.user.id && existing.created_by !== req.user.id) {
+    return res.status(403).json({ error: 'Access denied' });
+  }
+  const nextVal = req.body.is_starred !== undefined ? (req.body.is_starred ? 1 : 0) : (existing.is_starred ? 0 : 1);
+  run('UPDATE enquiries SET is_starred = ?, updated_at = ? WHERE id = ?', [nextVal, nowIso(), id]);
+  const updated = getEnquiryById(id);
+  const { reminder_interval_minutes } = getPublicSettings();
+  res.json(serializeEnquiry(updated, req.user, reminder_interval_minutes));
+});
+
+// Request or directly apply snooze reminder until a specific date/time
+app.post('/api/enquiries/:id/snooze-request', requireAuth, async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const rawUntil = String(req.body.snooze_until || '').trim();
+  const reason = String(req.body.snooze_reason || '').trim();
+  const untilMs = Date.parse(rawUntil);
+  if (!rawUntil || Number.isNaN(untilMs) || untilMs <= Date.now()) {
+    return res.status(400).json({ error: 'Please select a valid future date and time to snooze until.' });
+  }
+
+  const enquiry = getEnquiryById(id);
+  if (!enquiry) return res.status(404).json({ error: 'Item not found' });
+  if (req.user.role === 'sales' && enquiry.assigned_to !== req.user.id && enquiry.created_by !== req.user.id) {
+    return res.status(403).json({ error: 'Access denied' });
+  }
+
+  const now = nowIso();
+  const untilIso = new Date(untilMs).toISOString();
+  const isPrivileged = req.user.role === 'owner' || req.user.role === 'manager';
+  const nextStatus = isPrivileged ? 'approved' : 'requested';
+
+  run(
+    `UPDATE enquiries
+     SET snooze_until = ?,
+         snooze_reason = ?,
+         snooze_status = ?,
+         snooze_requested_by = ?,
+         snooze_requested_at = ?,
+         updated_at = ?
+     WHERE id = ?`,
+    [untilIso, reason || null, nextStatus, req.user.id, now, now, id]
+  );
+
+  const labelEn = itemTypeLabelEn(enquiry.item_type);
+  const nameText = itemDisplayName(enquiry);
+  const fmtUntil = new Date(untilMs).toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
+
+  if (!isPrivileged) {
+    await notifyOwnersAndManagers({
+      enquiryId: id,
+      type: 'reminder',
+      title: `Snooze Requested (${labelEn})`,
+      body: `${req.user.name} requested to snooze ${nameText} until ${fmtUntil}${reason ? `: ${reason}` : ''}`,
+      hiTitle: `स्नूज़ अनुरोध (${itemTypeLabelHi(enquiry.item_type)})`,
+      hiBody: `${req.user.name} ने ${nameText} को ${fmtUntil} तक स्नूज़ करने का अनुरोध किया।`,
+      url: `/?enquiry=${id}`,
+    });
+  } else if (enquiry.assigned_to && enquiry.assigned_to !== req.user.id) {
+    await notifyUser({
+      userId: enquiry.assigned_to,
+      enquiryId: id,
+      type: 'reminder',
+      title: `Reminder Snoozed (${labelEn})`,
+      body: `${req.user.name} snoozed reminders for ${nameText} until ${fmtUntil}.`,
+      url: `/?enquiry=${id}`,
+    });
+  }
+
+  const updated = getEnquiryById(id);
+  const { reminder_interval_minutes } = getPublicSettings();
+  res.json(serializeEnquiry(updated, req.user, reminder_interval_minutes));
+});
+
+app.post('/api/enquiries/:id/snooze-approve', requireAuth, requireOwnerOrManager, async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const enquiry = getEnquiryById(id);
+  if (!enquiry) return res.status(404).json({ error: 'Item not found' });
+
+  const rawUntil = req.body.snooze_until ? String(req.body.snooze_until).trim() : enquiry.snooze_until;
+  const untilMs = rawUntil ? Date.parse(rawUntil) : NaN;
+  if (!rawUntil || Number.isNaN(untilMs) || untilMs <= Date.now()) {
+    return res.status(400).json({ error: 'Valid future snooze date/time is required.' });
+  }
+
+  const untilIso = new Date(untilMs).toISOString();
+  run(
+    `UPDATE enquiries SET snooze_until = ?, snooze_status = 'approved', updated_at = ? WHERE id = ?`,
+    [untilIso, nowIso(), id]
+  );
+
+  const fmtUntil = new Date(untilMs).toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    month: 'short',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
+
+  const targetId = enquiry.snooze_requested_by || enquiry.assigned_to;
+  if (targetId && targetId !== req.user.id) {
+    await notifyUser({
+      userId: targetId,
+      enquiryId: id,
+      type: 'reminder',
+      title: 'Snooze Approved',
+      body: `${req.user.name} approved snooze for ${itemDisplayName(enquiry)} until ${fmtUntil}.`,
+      url: `/?enquiry=${id}`,
+    });
+  }
+
+  const updated = getEnquiryById(id);
+  const { reminder_interval_minutes } = getPublicSettings();
+  res.json(serializeEnquiry(updated, req.user, reminder_interval_minutes));
+});
+
+app.post('/api/enquiries/:id/snooze-reject', requireAuth, requireOwnerOrManager, async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const enquiry = getEnquiryById(id);
+  if (!enquiry) return res.status(404).json({ error: 'Item not found' });
+
+  const reason = String(req.body.notes || '').trim();
+  run(
+    `UPDATE enquiries SET snooze_status = 'rejected', snooze_until = NULL, updated_at = ? WHERE id = ?`,
+    [nowIso(), id]
+  );
+
+  const targetId = enquiry.snooze_requested_by || enquiry.assigned_to;
+  if (targetId && targetId !== req.user.id) {
+    await notifyUser({
+      userId: targetId,
+      enquiryId: id,
+      type: 'rejection',
+      title: 'Snooze Rejected',
+      body: `${req.user.name} rejected snooze for ${itemDisplayName(enquiry)}${reason ? `: ${reason}` : ''}. Reminders stay active.`,
+      url: `/?enquiry=${id}`,
+    });
+  }
+
+  const updated = getEnquiryById(id);
+  const { reminder_interval_minutes } = getPublicSettings();
+  res.json(serializeEnquiry(updated, req.user, reminder_interval_minutes));
+});
+
+app.post('/api/enquiries/:id/snooze-clear', requireAuth, requireOwnerOrManager, (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const enquiry = getEnquiryById(id);
+  if (!enquiry) return res.status(404).json({ error: 'Item not found' });
+  run(
+    `UPDATE enquiries SET snooze_until = NULL, snooze_reason = NULL, snooze_status = NULL, updated_at = ? WHERE id = ?`,
+    [nowIso(), id]
+  );
+  const updated = getEnquiryById(id);
+  const { reminder_interval_minutes } = getPublicSettings();
+  res.json(serializeEnquiry(updated, req.user, reminder_interval_minutes));
+});
+
+// Approve closure request (Owner & Manager only)
+app.post('/api/enquiries/:id/approve-closure', requireAuth, requireOwnerOrManager, async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const enquiry = getEnquiryById(id);
+  if (!enquiry) {
+    return res.status(404).json({ error: 'Item not found' });
+  }
+  const now = nowIso();
+  const extraNotes = String(req.body.notes || '').trim();
+  const finalNotes = extraNotes || enquiry.completion_notes || 'Approved';
+
+  run(
+    `UPDATE enquiries
+     SET status = 'completed',
+         completion_notes = ?,
+         completed_at = ?,
+         completed_by = ?,
+         updated_at = ?
+     WHERE id = ?`,
+    [finalNotes, now, req.user.id, now, id]
+  );
+
+  const labelEn = itemTypeLabelEn(enquiry.item_type);
+  const labelHi = itemTypeLabelHi(enquiry.item_type);
+  const nameText = itemDisplayName(enquiry);
+  const notifyUserId = enquiry.closure_requested_by || enquiry.assigned_to;
+  if (notifyUserId && notifyUserId !== req.user.id) {
+    const target = get('SELECT id, preferred_lang FROM users WHERE id = ?', [notifyUserId]);
+    if (target) {
+      const isHi = target.preferred_lang === 'hi';
+      await notifyUser({
+        userId: target.id,
+        enquiryId: id,
+        type: 'completed',
+        title: isHi ? `समाप्ति स्वीकृत (${labelHi})` : `Closure Approved (${labelEn})`,
+        body: isHi
+          ? `${req.user.name} ने ${nameText} की समाप्ति स्वीकार कर ली है।`
+          : `${req.user.name} approved closure for ${nameText}.`,
+        url: `/?enquiry=${id}`,
+      });
+    }
+  }
+
+  const updated = getEnquiryById(id);
+  const { reminder_interval_minutes } = getPublicSettings();
+  res.json(serializeEnquiry(updated, req.user, reminder_interval_minutes));
+});
+
+// Reject closure request (Owner & Manager only — sends comment + optional media back to sales!)
+app.post('/api/enquiries/:id/reject-closure', requireAuth, requireOwnerOrManager, async (req, res) => {
+  const id = parseInt(req.params.id, 10);
+  const notes = String(req.body.notes || '').trim();
+  if (!notes || notes.length < 2) {
+    return res.status(400).json({ error: 'Please add rejection comments explaining what further action is needed.' });
+  }
+
+  const enquiry = getEnquiryById(id);
+  if (!enquiry) {
+    return res.status(404).json({ error: 'Item not found' });
+  }
+
+  const now = nowIso();
+  const reopenStatus = Number(enquiry.call_count || 0) > 0 ? 'contacted' : 'pending';
+  run(
+    `UPDATE enquiries
+     SET status = ?,
+         rejection_notes = ?,
+         rejected_at = ?,
+         rejected_by = ?,
+         updated_at = ?
+     WHERE id = ?`,
+    [reopenStatus, notes, now, req.user.id, now, id]
+  );
+
+  const labelEn = itemTypeLabelEn(enquiry.item_type);
+  const labelHi = itemTypeLabelHi(enquiry.item_type);
+  const nameText = itemDisplayName(enquiry);
+  const shortNotes = notes.length > 120 ? `${notes.slice(0, 117)}...` : notes;
+  const targetUserId = enquiry.closure_requested_by || enquiry.assigned_to;
+
+  if (targetUserId && targetUserId !== req.user.id) {
+    const target = get('SELECT id, preferred_lang FROM users WHERE id = ?', [targetUserId]);
+    if (target) {
+      const isHi = target.preferred_lang === 'hi';
+      await notifyUser({
+        userId: target.id,
+        enquiryId: id,
+        type: 'rejection',
+        title: isHi ? `समाप्ति अस्वीकृत (${labelHi})` : `Closure Rejected (${labelEn})`,
+        body: isHi
+          ? `${req.user.name} ने ${nameText} की समाप्ति अस्वीकार की: ${shortNotes}। कृपया आगे कार्रवाई करें।`
+          : `${req.user.name} rejected closure for ${nameText}: ${shortNotes}. Please take further action.`,
+        url: `/?enquiry=${id}`,
+      });
+    }
   }
 
   const updated = getEnquiryById(id);

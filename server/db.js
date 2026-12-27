@@ -55,6 +55,9 @@ async function initDb() {
       role TEXT NOT NULL CHECK (role IN ('owner', 'manager', 'sales')),
       password_hash TEXT NOT NULL,
       preferred_lang TEXT NOT NULL DEFAULT 'en',
+      work_start TEXT NOT NULL DEFAULT '11:00',
+      work_end TEXT NOT NULL DEFAULT '21:00',
+      weekly_off_days TEXT NOT NULL DEFAULT '[2]',
       is_active INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL
     );
@@ -62,7 +65,7 @@ async function initDb() {
     CREATE TABLE IF NOT EXISTS enquiry_images (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       enquiry_id INTEGER NOT NULL REFERENCES enquiries(id) ON DELETE CASCADE,
-      category TEXT NOT NULL CHECK (category IN ('enquiry', 'completion')),
+      category TEXT NOT NULL CHECK (category IN ('enquiry', 'completion', 'rejection')),
       filename TEXT NOT NULL,
       original_name TEXT,
       mime_type TEXT NOT NULL,
@@ -74,7 +77,7 @@ async function initDb() {
     CREATE TABLE IF NOT EXISTS enquiry_audio (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       enquiry_id INTEGER NOT NULL REFERENCES enquiries(id) ON DELETE CASCADE,
-      category TEXT NOT NULL CHECK (category IN ('enquiry', 'completion')),
+      category TEXT NOT NULL CHECK (category IN ('enquiry', 'completion', 'rejection')),
       filename TEXT NOT NULL,
       original_name TEXT,
       mime_type TEXT NOT NULL,
@@ -86,22 +89,37 @@ async function initDb() {
 
     CREATE TABLE IF NOT EXISTS enquiries (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
-      customer_name TEXT NOT NULL,
-      customer_phone TEXT NOT NULL,
-      product_name TEXT NOT NULL,
+      item_type TEXT NOT NULL DEFAULT 'enquiry' CHECK (item_type IN ('enquiry', 'task', 'complaint')),
+      title TEXT,
+      complaint_category TEXT CHECK (complaint_category IN ('internal', 'customer') OR complaint_category IS NULL),
+      customer_name TEXT NOT NULL DEFAULT '',
+      customer_phone TEXT NOT NULL DEFAULT '',
+      product_name TEXT NOT NULL DEFAULT '',
       description TEXT NOT NULL DEFAULT '',
-      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'contacted', 'completed')),
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'contacted', 'closure_requested', 'completed')),
       assigned_to INTEGER REFERENCES users(id) ON DELETE SET NULL,
       created_by INTEGER NOT NULL REFERENCES users(id),
       assigned_at TEXT,
       last_reminder_at TEXT,
       reminder_count INTEGER NOT NULL DEFAULT 0,
+      reminder_interval_minutes INTEGER NOT NULL DEFAULT 60,
+      is_starred INTEGER NOT NULL DEFAULT 0,
+      snooze_until TEXT,
+      snooze_reason TEXT,
+      snooze_status TEXT,
+      snooze_requested_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      snooze_requested_at TEXT,
       first_called_at TEXT,
       last_called_at TEXT,
       call_count INTEGER NOT NULL DEFAULT 0,
       completion_notes TEXT,
       completed_at TEXT,
       completed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      closure_requested_at TEXT,
+      closure_requested_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      rejection_notes TEXT,
+      rejected_at TEXT,
+      rejected_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -153,16 +171,178 @@ async function initDb() {
     CREATE INDEX IF NOT EXISTS idx_audio_enquiry ON enquiry_audio(enquiry_id, category, id ASC);
   `);
 
-  // Safe migration for existing databases created before completed_by existed
-  const eqCols = all('PRAGMA table_info(enquiries)');
-  if (!eqCols.some((c) => c.name === 'completed_by')) {
-    db.run('ALTER TABLE enquiries ADD COLUMN completed_by INTEGER REFERENCES users(id) ON DELETE SET NULL;');
+  // Safe migration for existing databases missing item_type / closure_requested / rejection columns
+  const eqMeta = get("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'enquiries'");
+  if (eqMeta && eqMeta.sql && !eqMeta.sql.includes("'closure_requested'")) {
+    const existingCols = new Set(all('PRAGMA table_info(enquiries)').map((c) => c.name));
+    const colOrNull = (name) => (existingCols.has(name) ? name : 'NULL');
+    db.run('PRAGMA foreign_keys = OFF;');
+    db.run('BEGIN TRANSACTION;');
+    try {
+      db.run(`
+        CREATE TABLE enquiries_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          item_type TEXT NOT NULL DEFAULT 'enquiry' CHECK (item_type IN ('enquiry', 'task', 'complaint')),
+          title TEXT,
+          complaint_category TEXT CHECK (complaint_category IN ('internal', 'customer') OR complaint_category IS NULL),
+          customer_name TEXT NOT NULL DEFAULT '',
+          customer_phone TEXT NOT NULL DEFAULT '',
+          product_name TEXT NOT NULL DEFAULT '',
+          description TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'contacted', 'closure_requested', 'completed')),
+          assigned_to INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_by INTEGER NOT NULL REFERENCES users(id),
+          assigned_at TEXT,
+          last_reminder_at TEXT,
+          reminder_count INTEGER NOT NULL DEFAULT 0,
+          first_called_at TEXT,
+          last_called_at TEXT,
+          call_count INTEGER NOT NULL DEFAULT 0,
+          completion_notes TEXT,
+          completed_at TEXT,
+          completed_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          closure_requested_at TEXT,
+          closure_requested_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          rejection_notes TEXT,
+          rejected_at TEXT,
+          rejected_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+      `);
+      db.run(`
+        INSERT INTO enquiries_new (
+          id, item_type, title, complaint_category, customer_name, customer_phone, product_name,
+          description, status, assigned_to, created_by, assigned_at, last_reminder_at,
+          reminder_count, first_called_at, last_called_at, call_count, completion_notes,
+          completed_at, completed_by, closure_requested_at, closure_requested_by,
+          rejection_notes, rejected_at, rejected_by, created_at, updated_at
+        )
+        SELECT
+          id, 'enquiry', NULL, NULL, customer_name, customer_phone, product_name,
+          description, status, assigned_to, created_by, assigned_at, last_reminder_at,
+          reminder_count, first_called_at, last_called_at, call_count, completion_notes,
+          completed_at, ${colOrNull('completed_by')}, NULL, NULL,
+          NULL, NULL, NULL, created_at, updated_at
+        FROM enquiries;
+      `);
+      db.run('DROP TABLE enquiries;');
+      db.run('ALTER TABLE enquiries_new RENAME TO enquiries;');
+      db.run('CREATE INDEX IF NOT EXISTS idx_enquiries_status ON enquiries(status);');
+      db.run('CREATE INDEX IF NOT EXISTS idx_enquiries_assigned ON enquiries(assigned_to);');
+      db.run('COMMIT;');
+    } catch (err) {
+      db.run('ROLLBACK;');
+      throw err;
+    } finally {
+      db.run('PRAGMA foreign_keys = ON;');
+    }
+  }
+  db.run('CREATE INDEX IF NOT EXISTS idx_enquiries_type ON enquiries(item_type, status);');
+
+  // Safe migration for enquiry_images category CHECK constraint to allow 'rejection'
+  const imgMeta = get("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'enquiry_images'");
+  if (imgMeta && imgMeta.sql && !imgMeta.sql.includes("'rejection'")) {
+    db.run('PRAGMA foreign_keys = OFF;');
+    db.run('BEGIN TRANSACTION;');
+    try {
+      db.run(`
+        CREATE TABLE enquiry_images_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          enquiry_id INTEGER NOT NULL REFERENCES enquiries(id) ON DELETE CASCADE,
+          category TEXT NOT NULL CHECK (category IN ('enquiry', 'completion', 'rejection')),
+          filename TEXT NOT NULL,
+          original_name TEXT,
+          mime_type TEXT NOT NULL,
+          size_bytes INTEGER NOT NULL,
+          uploaded_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL
+        );
+      `);
+      db.run(`
+        INSERT INTO enquiry_images_new (id, enquiry_id, category, filename, original_name, mime_type, size_bytes, uploaded_by, created_at)
+        SELECT id, enquiry_id, category, filename, original_name, mime_type, size_bytes, uploaded_by, created_at FROM enquiry_images;
+      `);
+      db.run('DROP TABLE enquiry_images;');
+      db.run('ALTER TABLE enquiry_images_new RENAME TO enquiry_images;');
+      db.run('CREATE INDEX IF NOT EXISTS idx_images_enquiry ON enquiry_images(enquiry_id, category, id ASC);');
+      db.run('COMMIT;');
+    } catch (err) {
+      db.run('ROLLBACK;');
+      throw err;
+    } finally {
+      db.run('PRAGMA foreign_keys = ON;');
+    }
   }
 
-  // Safe migration for existing databases created before preferred_lang existed
+  // Safe migration for enquiry_audio category CHECK constraint to allow 'rejection'
+  const audMeta = get("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'enquiry_audio'");
+  if (audMeta && audMeta.sql && !audMeta.sql.includes("'rejection'")) {
+    db.run('PRAGMA foreign_keys = OFF;');
+    db.run('BEGIN TRANSACTION;');
+    try {
+      db.run(`
+        CREATE TABLE enquiry_audio_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          enquiry_id INTEGER NOT NULL REFERENCES enquiries(id) ON DELETE CASCADE,
+          category TEXT NOT NULL CHECK (category IN ('enquiry', 'completion', 'rejection')),
+          filename TEXT NOT NULL,
+          original_name TEXT,
+          mime_type TEXT NOT NULL,
+          size_bytes INTEGER NOT NULL,
+          duration_sec REAL,
+          uploaded_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at TEXT NOT NULL
+        );
+      `);
+      db.run(`
+        INSERT INTO enquiry_audio_new (id, enquiry_id, category, filename, original_name, mime_type, size_bytes, duration_sec, uploaded_by, created_at)
+        SELECT id, enquiry_id, category, filename, original_name, mime_type, size_bytes, duration_sec, uploaded_by, created_at FROM enquiry_audio;
+      `);
+      db.run('DROP TABLE enquiry_audio;');
+      db.run('ALTER TABLE enquiry_audio_new RENAME TO enquiry_audio;');
+      db.run('CREATE INDEX IF NOT EXISTS idx_audio_enquiry ON enquiry_audio(enquiry_id, category, id ASC);');
+      db.run('COMMIT;');
+    } catch (err) {
+      db.run('ROLLBACK;');
+      throw err;
+    } finally {
+      db.run('PRAGMA foreign_keys = ON;');
+    }
+  }
+
+  // Safe migration for existing databases created before completed_by existed
+  const eqCols = all('PRAGMA table_info(enquiries)');
+  const eqColNames = new Set(eqCols.map((c) => c.name));
+  const addEqCol = (name, ddl) => {
+    if (!eqColNames.has(name)) {
+      db.run(`ALTER TABLE enquiries ADD COLUMN ${name} ${ddl};`);
+      eqColNames.add(name);
+    }
+  };
+  addEqCol('completed_by', 'INTEGER REFERENCES users(id) ON DELETE SET NULL');
+  addEqCol('reminder_interval_minutes', 'INTEGER NOT NULL DEFAULT 60');
+  addEqCol('is_starred', 'INTEGER NOT NULL DEFAULT 0');
+  addEqCol('snooze_until', 'TEXT');
+  addEqCol('snooze_reason', 'TEXT');
+  addEqCol('snooze_status', 'TEXT');
+  addEqCol('snooze_requested_by', 'INTEGER REFERENCES users(id) ON DELETE SET NULL');
+  addEqCol('snooze_requested_at', 'TEXT');
+
+  // Safe migration for existing databases created before preferred_lang / work hours existed
   const userCols = all('PRAGMA table_info(users)');
-  if (!userCols.some((c) => c.name === 'preferred_lang')) {
+  const userColNames = new Set(userCols.map((c) => c.name));
+  if (!userColNames.has('preferred_lang')) {
     db.run("ALTER TABLE users ADD COLUMN preferred_lang TEXT NOT NULL DEFAULT 'en';");
+  }
+  if (!userColNames.has('work_start')) {
+    db.run("ALTER TABLE users ADD COLUMN work_start TEXT NOT NULL DEFAULT '11:00';");
+  }
+  if (!userColNames.has('work_end')) {
+    db.run("ALTER TABLE users ADD COLUMN work_end TEXT NOT NULL DEFAULT '21:00';");
+  }
+  if (!userColNames.has('weekly_off_days')) {
+    db.run("ALTER TABLE users ADD COLUMN weekly_off_days TEXT NOT NULL DEFAULT '[2]';");
   }
 
   // Safe migration for existing databases whose CHECK constraint only allowed ('owner', 'sales')
@@ -203,7 +383,7 @@ async function initDb() {
   const defaults = {
     business_name: process.env.BUSINESS_NAME || 'KSR CRM',
     reminder_interval_minutes: String(
-      Math.max(1, parseInt(process.env.REMINDER_INTERVAL_MINUTES || '120', 10) || 120)
+      Math.max(30, parseInt(process.env.REMINDER_INTERVAL_MINUTES || '60', 10) || 60)
     ),
     jwt_secret: process.env.JWT_SECRET || crypto.randomBytes(48).toString('hex'),
   };

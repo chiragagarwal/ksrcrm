@@ -34,11 +34,26 @@
     installPrompt: null,
     authView: 'login', // setup | login
     activeTab: null,
+    navHistory: [], // stack of previous views for global Back button
     filterStatus: 'all',
+    filterType: 'all', // all | enquiry | task | complaint
     filterStaff: '',
     searchQuery: '',
+    createItemType: 'enquiry', // enquiry | task | complaint
+    createComplaintCat: 'internal', // internal | customer
     meta: {
-      counts: { total: 0, pending: 0, contacted: 0, completed: 0, unassigned: 0, overdue: 0 },
+      counts: {
+        total: 0,
+        pending: 0,
+        contacted: 0,
+        closure_requested: 0,
+        completed: 0,
+        unassigned: 0,
+        overdue: 0,
+        enquiries: 0,
+        tasks: 0,
+        complaints: 0,
+      },
       products: [],
       reminder_interval_minutes: 120,
     },
@@ -90,6 +105,8 @@
     bellLg: `<svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>`,
     clockTile: `<svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15.5 14"/></svg>`,
     backArrow: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>`,
+    starOutline: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`,
+    starFilled: `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>`,
     download: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>`,
     share: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>`,
     refresh: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>`,
@@ -107,6 +124,34 @@
   // ---------------------------------------------------------------------------
   // Utilities
   // ---------------------------------------------------------------------------
+  function itemDisplayTitle(e) {
+    if (!e) return '';
+    if (e.item_type === 'task') return e.title || t('type_task');
+    if (e.item_type === 'complaint') return e.title || e.customer_name || e.product_name || t('type_complaint');
+    return e.customer_name || t('type_enquiry');
+  }
+
+  function itemTypeBadgeText(e) {
+    if (e.item_type === 'task') return t('type_task');
+    if (e.item_type === 'complaint') {
+      return e.complaint_category === 'customer'
+        ? `${t('type_complaint')} · ${t('complaint_customer')}`
+        : `${t('type_complaint')} · ${t('complaint_internal')}`;
+    }
+    return t('type_enquiry');
+  }
+
+  function statusMetaFor(e) {
+    if (e.status === 'closure_requested') {
+      return { cls: 'closure_requested', label: t('status_closure_requested'), isOverdue: false };
+    }
+    const isOverdue = e.status === 'pending' && e.reminder_count > 0;
+    if (isOverdue) return { cls: 'overdue', label: t('status_overdue'), isOverdue: true };
+    if (e.status === 'pending') return { cls: 'pending', label: t('status_pending'), isOverdue: false };
+    if (e.status === 'contacted') return { cls: 'contacted', label: t('status_contacted'), isOverdue: false };
+    return { cls: 'completed', label: t('status_completed'), isOverdue: false };
+  }
+
   function esc(str) {
     return String(str == null ? '' : str)
       .replace(/&/g, '&amp;')
@@ -143,12 +188,24 @@
   function formatDateTime(iso) {
     if (!iso) return '—';
     const d = new Date(iso);
-    return d.toLocaleString(getLang() === 'hi' ? 'hi-IN' : undefined, {
+    return d.toLocaleString(getLang() === 'hi' ? 'hi-IN' : 'en-IN', {
       month: 'short',
       day: 'numeric',
       hour: 'numeric',
       minute: '2-digit',
+      hour12: true,
     });
+  }
+
+  function formatTime12h(hhmm) {
+    if (!hhmm || typeof hhmm !== 'string') return '';
+    const m = hhmm.match(/^(\d{1,2}):(\d{2})$/);
+    if (!m) return hhmm;
+    let h = parseInt(m[1], 10);
+    const min = m[2];
+    const ampm = h >= 12 ? 'PM' : 'AM';
+    h = h % 12 || 12;
+    return `${h}:${min} ${ampm}`;
   }
 
   function formatCountdown(nextIso) {
@@ -163,12 +220,115 @@
   }
 
   function formatIntervalLabel(minutes) {
-    const m = Number(minutes || 120);
-    if (m % 60 === 0) {
-      const h = m / 60;
-      return `${h} ${h === 1 ? t('hour') : t('hours')}`;
+    const m = Number(minutes || 60);
+    const hrs = m / 60;
+    if (hrs === 1) return `1 ${t('hour')}`;
+    if (Number.isInteger(hrs)) return `${hrs} ${t('hours')}`;
+    return `${hrs} ${t('hours')}`;
+  }
+
+  function buildReminderOptionsHtml(selectedMin = 60) {
+    const sel = Number(selectedMin || 60);
+    const opts = [];
+    for (let mins = 30; mins <= 1440; mins += 30) {
+      opts.push(`<option value="${mins}" ${mins === sel ? 'selected' : ''}>${esc(formatIntervalLabel(mins))}</option>`);
     }
-    return `${m} ${t('minutes')}`;
+    return opts.join('');
+  }
+
+  function pushNavHistory() {
+    if (!state.activeTab) return;
+    const snap = {
+      activeTab: state.activeTab,
+      filterStatus: state.filterStatus,
+      filterType: state.filterType,
+      filterStaff: state.filterStaff,
+      searchQuery: state.searchQuery,
+    };
+    const top = state.navHistory[state.navHistory.length - 1];
+    if (
+      top &&
+      top.activeTab === snap.activeTab &&
+      top.filterStatus === snap.filterStatus &&
+      top.filterType === snap.filterType &&
+      top.filterStaff === snap.filterStaff
+    ) {
+      return;
+    }
+    state.navHistory.push(snap);
+    if (state.navHistory.length > 20) state.navHistory.shift();
+  }
+
+  async function goBack() {
+    const prev = state.navHistory.pop();
+    if (!prev) {
+      state.activeTab = 'dashboard';
+      state.searchQuery = '';
+      await loadAllData();
+      return;
+    }
+    state.activeTab = prev.activeTab;
+    state.filterStatus = prev.filterStatus;
+    state.filterType = prev.filterType;
+    state.filterStaff = prev.filterStaff;
+    state.searchQuery = prev.searchQuery || '';
+    if (state.activeTab === 'create') {
+      render();
+      return;
+    }
+    await loadAllData();
+  }
+
+  function renderScreenBackBar(titleText = '', rightHtml = '') {
+    return `
+      <div class="screen-back-row">
+        <button type="button" class="list-back-btn" data-go-back>${ICONS.backArrow} ${esc(t('back'))}</button>
+        ${titleText ? `<h2 class="list-heading" style="flex:1;text-align:center;">${esc(titleText)}</h2>` : '<span style="flex:1;"></span>'}
+        ${rightHtml || '<span style="width:38px;"></span>'}
+      </div>
+    `;
+  }
+
+  function getTypeLabels(itemType) {
+    if (itemType === 'task') {
+      return {
+        newTitle: t('new_task_title'),
+        descLabel: t('task_desc_label'),
+        photosLabel: t('task_photos_label'),
+        audioLabel: t('task_audio_label'),
+        assignBtn: t('create_task_btn'),
+        saveBtn: t('save_task_btn'),
+        closeTitle: t('close_task_title'),
+        editTitle: t('edit_task'),
+      };
+    }
+    if (itemType === 'complaint') {
+      return {
+        newTitle: t('new_complaint_title'),
+        descLabel: t('complaint_desc_label'),
+        photosLabel: t('complaint_photos_label'),
+        audioLabel: t('complaint_audio_label'),
+        assignBtn: t('create_complaint_btn'),
+        saveBtn: t('save_complaint_btn'),
+        closeTitle: t('close_complaint_title'),
+        editTitle: t('edit_complaint'),
+      };
+    }
+    return {
+      newTitle: t('new_enquiry_title'),
+      descLabel: t('enquiry_desc_input'),
+      photosLabel: t('enquiry_photos'),
+      audioLabel: t('enquiry_audio'),
+      assignBtn: t('create_assign_btn'),
+      saveBtn: t('create_save_btn'),
+      closeTitle: t('complete_call_title'),
+      editTitle: t('edit_enquiry'),
+    };
+  }
+
+  function renderStarButtonHtml(item) {
+    const starred = Boolean(item.is_starred);
+    return `<button type="button" class="star-btn ${starred ? 'starred' : ''}" data-star-id="${item.id}" title="${esc(t('star_priority'))}" aria-label="${esc(t('star_priority'))}">${starred ? ICONS.starFilled : ICONS.starOutline}</button>`;
   }
 
   function urlBase64ToUint8Array(base64String) {
@@ -937,6 +1097,9 @@
     if (!state.user) return;
     try {
       const params = new URLSearchParams();
+      if (state.filterType && state.filterType !== 'all') {
+        params.set('item_type', state.filterType);
+      }
       if (state.filterStatus && state.filterStatus !== 'all') {
         params.set('status', state.filterStatus);
       }
@@ -1139,12 +1302,16 @@
   }
 
   function openCompleteSheet(enquiry) {
-    const quickTags = t('quick_tags');
+    const isSales = state.user.role === 'sales';
     const draftFiles = [];
     const draftAudio = [];
+    const typeLbl = getTypeLabels(enquiry.item_type || 'enquiry');
+    const sheetTitle = isSales ? t('propose_closure_title') : typeLbl.closeTitle;
+    const submitLabel = isSales ? t('propose_closure_submit') : t('mark_complete');
+    const successToast = isSales ? t('propose_closure_toast') : t('enquiry_completed_toast');
 
     const notCalledWarning =
-      enquiry.call_count === 0
+      (!enquiry.item_type || enquiry.item_type === 'enquiry') && enquiry.call_count === 0
         ? `<div class="banner banner-amber" style="margin-bottom:12px;">
              <div class="banner-content">${ICONS.alert}<span>${t('not_called_warn')}</span></div>
            </div>`
@@ -1167,22 +1334,14 @@
       <div class="sheet-handle"></div>
       <div class="sheet-header">
         <div>
-          <h3 class="sheet-title">${esc(t('complete_call_title'))}</h3>
-          <div style="font-size:13px;color:var(--slate-500);margin-top:2px;">${esc(enquiry.customer_name)} • ${esc(enquiry.product_name)}</div>
+          <h3 class="sheet-title">${esc(sheetTitle)}</h3>
+          <div style="font-size:13px;color:var(--slate-500);margin-top:2px;">${esc(itemDisplayTitle(enquiry))}${enquiry.product_name ? ` • ${esc(enquiry.product_name)}` : ''}</div>
         </div>
         <button class="sheet-close" data-close-sheet>${ICONS.close}</button>
       </div>
       ${notCalledWarning}
       <div id="complete-error" class="form-error hidden"></div>
       <form id="complete-form">
-        <div class="field">
-          <label>${esc(t('quick_outcome'))}</label>
-          <div class="quick-chips">
-            ${quickTags
-              .map((tag) => `<button type="button" class="quick-chip" data-quick-note="${esc(tag)}">${esc(tag)}</button>`)
-              .join('')}
-          </div>
-        </div>
         <div class="field">
           <label for="completion-notes">${esc(t('call_notes_label'))}</label>
           <textarea id="completion-notes" name="notes" placeholder="${esc(t('call_notes_ph'))}" required></textarea>
@@ -1203,21 +1362,12 @@
         </div>
         <div class="button-row">
           <button type="button" class="btn btn-secondary" data-close-sheet>${esc(t('cancel'))}</button>
-          <button type="submit" class="btn btn-emerald" id="complete-submit-btn">${ICONS.check} ${esc(t('mark_complete'))}</button>
+          <button type="submit" class="btn btn-emerald" id="complete-submit-btn">${ICONS.check} ${esc(submitLabel)}</button>
         </div>
       </form>
     `);
 
     const notesEl = sheetRoot.querySelector('#completion-notes');
-    sheetRoot.querySelectorAll('[data-quick-note]').forEach((chip) => {
-      chip.addEventListener('click', () => {
-        const tag = chip.dataset.quickNote;
-        const cur = notesEl.value.trim();
-        if (!cur) notesEl.value = `${tag} — `;
-        else if (!cur.includes(tag)) notesEl.value = `${tag} — ${cur}`;
-        notesEl.focus();
-      });
-    });
 
     sheetRoot.querySelector('#complete-img-input').addEventListener('change', (e) => {
       const picked = Array.from(e.target.files || []);
@@ -1261,13 +1411,168 @@
           body: { notes },
         });
         closeSheet();
-        showToast(t('enquiry_completed_toast'), 'success');
+        showToast(successToast, 'success');
         await loadAllData();
       } catch (err) {
         errBox.textContent = err.message;
         errBox.classList.remove('hidden');
         submitBtn.disabled = false;
-        submitBtn.innerHTML = `${ICONS.check} ${esc(t('mark_complete'))}`;
+        submitBtn.innerHTML = `${ICONS.check} ${esc(submitLabel)}`;
+      }
+    });
+  }
+
+  function openSnoozeSheet(enquiry) {
+    const isPrivileged = state.user.role === 'owner' || state.user.role === 'manager';
+    const defaultDate = new Date(Date.now() + 24 * 60 * 60 * 1000);
+    const pad = (n) => String(n).padStart(2, '0');
+    const defaultLocal = `${defaultDate.getFullYear()}-${pad(defaultDate.getMonth() + 1)}-${pad(defaultDate.getDate())}T11:00`;
+
+    openSheet(`
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div>
+          <h3 class="sheet-title">${esc(t('snooze_sheet_title'))}</h3>
+          <div style="font-size:13px;color:var(--slate-500);margin-top:2px;">${esc(itemDisplayTitle(enquiry))}</div>
+        </div>
+        <button class="sheet-close" data-close-sheet>${ICONS.close}</button>
+      </div>
+      <div id="snooze-error" class="form-error hidden"></div>
+      <form id="snooze-form">
+        <div class="field">
+          <label for="snooze-until">${esc(t('snooze_until_label'))}</label>
+          <input id="snooze-until" type="datetime-local" value="${defaultLocal}" required />
+        </div>
+        <div class="field">
+          <label for="snooze-reason">${esc(t('snooze_reason_label'))}</label>
+          <textarea id="snooze-reason" placeholder="${esc(t('snooze_reason_ph'))}"></textarea>
+        </div>
+        <div class="button-row">
+          <button type="button" class="btn btn-secondary" data-close-sheet>${esc(t('cancel'))}</button>
+          <button type="submit" class="btn btn-amber">${esc(isPrivileged ? t('set_snooze_btn') : t('request_snooze_btn'))}</button>
+        </div>
+      </form>
+    `);
+
+    sheetRoot.querySelector('#snooze-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const errBox = sheetRoot.querySelector('#snooze-error');
+      const rawVal = sheetRoot.querySelector('#snooze-until').value;
+      const reason = sheetRoot.querySelector('#snooze-reason').value.trim();
+      const parsed = new Date(rawVal);
+      if (Number.isNaN(parsed.getTime()) || parsed.getTime() <= Date.now()) {
+        errBox.textContent = 'Please select a future date and time.';
+        errBox.classList.remove('hidden');
+        return;
+      }
+      try {
+        await api(`/api/enquiries/${enquiry.id}/snooze-request`, {
+          method: 'POST',
+          body: { snooze_until: parsed.toISOString(), snooze_reason: reason },
+        });
+        showToast(isPrivileged ? t('snooze_approved_toast') : t('snooze_requested_toast'), 'success');
+        closeSheet();
+        await loadAllData();
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.classList.remove('hidden');
+      }
+    });
+  }
+
+  function openRejectClosureSheet(enquiry) {
+    const draftFiles = [];
+    const draftAudio = [];
+
+    const drawDrafts = () => {
+      const wrap = sheetRoot.querySelector('#reject-thumbs-wrap');
+      if (!wrap) return;
+      wrap.innerHTML = renderDraftThumbs(draftFiles, 'reject');
+      wrap.querySelectorAll('[data-remove-draft]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          draftFiles.splice(parseInt(btn.dataset.removeDraft.split(':')[1], 10), 1);
+          drawDrafts();
+        });
+      });
+    };
+
+    openSheet(`
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div>
+          <h3 class="sheet-title">${esc(t('reject_sheet_title'))}</h3>
+          <div style="font-size:13px;color:var(--slate-500);margin-top:2px;">${esc(itemDisplayTitle(enquiry))}</div>
+        </div>
+        <button class="sheet-close" data-close-sheet>${ICONS.close}</button>
+      </div>
+      <div id="reject-error" class="form-error hidden"></div>
+      <form id="reject-form">
+        <div class="field">
+          <label for="reject-notes">${esc(t('reject_notes_label'))}</label>
+          <textarea id="reject-notes" name="notes" placeholder="${esc(t('reject_notes_ph'))}" required></textarea>
+        </div>
+        <div class="field">
+          <label>${esc(t('reject_media_label'))}</label>
+          <label class="img-picker-btn" for="reject-img-input">
+            ${ICONS.camera} <span>${esc(t('add_photos'))}</span>
+          </label>
+          <input id="reject-img-input" type="file" accept="image/*" multiple class="sr-only" />
+          <div id="reject-thumbs-wrap"></div>
+        </div>
+        <div class="field">
+          <label>${esc(t('reject_audio_label'))}</label>
+          ${renderVoicePickerControls('reject-voice')}
+        </div>
+        <div class="button-row">
+          <button type="button" class="btn btn-secondary" data-close-sheet>${esc(t('cancel'))}</button>
+          <button type="submit" class="btn btn-danger-soft" id="reject-submit-btn">${esc(t('reject_submit_btn'))}</button>
+        </div>
+      </form>
+    `);
+
+    sheetRoot.querySelector('#reject-img-input').addEventListener('change', (e) => {
+      for (const f of Array.from(e.target.files || [])) {
+        if (draftFiles.length < 10) draftFiles.push(f);
+      }
+      e.target.value = '';
+      drawDrafts();
+    });
+
+    bindVoiceWidget(sheetRoot, 'reject-voice', draftAudio);
+
+    sheetRoot.querySelector('#reject-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (state.activeRecorder) stopActiveRecorder(true);
+      const errBox = sheetRoot.querySelector('#reject-error');
+      const submitBtn = sheetRoot.querySelector('#reject-submit-btn');
+      const notes = sheetRoot.querySelector('#reject-notes').value.trim();
+      if (notes.length < 2) {
+        errBox.textContent = t('notes_required_err');
+        errBox.classList.remove('hidden');
+        return;
+      }
+      errBox.classList.add('hidden');
+      submitBtn.disabled = true;
+      submitBtn.textContent = t('saving');
+      try {
+        if (draftFiles.length > 0) {
+          await uploadEnquiryImages(enquiry.id, 'rejection', draftFiles);
+        }
+        if (draftAudio.length > 0) {
+          await uploadEnquiryAudio(enquiry.id, 'rejection', draftAudio);
+        }
+        await api(`/api/enquiries/${enquiry.id}/reject-closure`, {
+          method: 'POST',
+          body: { notes },
+        });
+        closeSheet();
+        showToast(t('reject_success_toast'), 'success');
+        await loadAllData();
+      } catch (err) {
+        errBox.textContent = err.message;
+        errBox.classList.remove('hidden');
+        submitBtn.disabled = false;
+        submitBtn.textContent = t('reject_submit_btn');
       }
     });
   }
@@ -1279,29 +1584,41 @@
       const isManager = state.user.role === 'manager';
       const canManagePipeline = isOwner || isManager;
       const isOverdue = enquiry.status === 'pending' && enquiry.reminder_count > 0;
-      const statusClass = isOverdue ? 'overdue' : enquiry.status;
-      const statusLabel = isOverdue
+      const sm = statusMetaFor(enquiry);
+      const statusClass = sm.cls;
+      const statusLabel = sm.isOverdue
         ? `${t('status_overdue')} (${enquiry.reminder_count}x)`
         : enquiry.status === 'pending'
         ? t('status_awaiting')
-        : enquiry.status === 'contacted'
-        ? t('status_contacted')
-        : t('status_completed');
+        : sm.label;
+
+      const isEnquiry = !enquiry.item_type || enquiry.item_type === 'enquiry';
+      const isCustComplaint = enquiry.item_type === 'complaint' && enquiry.complaint_category === 'customer';
+      const showCustomerFields = isEnquiry || isCustComplaint;
+      const displayTitle = itemDisplayTitle(enquiry);
+      const typeLbl = getTypeLabels(enquiry.item_type || 'enquiry');
+      const isSnoozeApproved =
+        enquiry.snooze_status === 'approved' &&
+        enquiry.snooze_until &&
+        Date.parse(enquiry.snooze_until) > Date.now();
+      const isSnoozeRequested = enquiry.snooze_status === 'requested' && enquiry.snooze_until;
 
       const staffOptions = canManagePipeline
         ? state.staff
-            .filter((s) => s.role === 'sales' && (s.is_active || s.id === enquiry.assigned_to))
+            .filter((s) => (isEnquiry && !isOwner ? s.role === 'sales' : true) && (s.is_active || s.id === enquiry.assigned_to))
             .map(
               (s) =>
-                `<option value="${s.id}" ${s.id === enquiry.assigned_to ? 'selected' : ''}>${esc(s.name)}${s.is_active ? '' : ` (${t('inactive')})`}</option>`
+                `<option value="${s.id}" ${s.id === enquiry.assigned_to ? 'selected' : ''}>${esc(s.name)} (${esc(s.role === 'manager' ? t('manager') : t('sales'))})${s.is_active ? '' : ` (${t('inactive')})`}</option>`
             )
             .join('')
         : '';
 
       const enquiryImgs = enquiry.enquiry_images || [];
       const completionImgs = enquiry.completion_images || [];
+      const rejectionImgs = enquiry.rejection_images || [];
       const enquiryAudio = enquiry.enquiry_audio || [];
       const completionAudio = enquiry.completion_audio || [];
+      const rejectionAudio = enquiry.rejection_audio || [];
       const isCreator = enquiry.created_by === state.user.id;
       const canEditEnquiryMedia = isOwner || isCreator;
       const canEditCompletionMedia = isOwner || isManager || enquiry.assigned_to === state.user.id || isCreator;
@@ -1340,40 +1657,70 @@
       openSheet(`
         <div class="sheet-handle"></div>
         <div class="sheet-header">
-          <div style="min-width:0;">
-            <div style="margin-bottom:5px;"><span class="status-pill ${statusClass}">${esc(statusLabel)}</span></div>
-            <h3 class="sheet-title">${esc(enquiry.customer_name)}</h3>
-            <div class="card-product">${ICONS.box} ${esc(enquiry.product_name)}</div>
+          <div style="min-width:0;flex:1;">
+            <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+              <span class="type-badge ${esc(enquiry.item_type || 'enquiry')}">${esc(itemTypeBadgeText(enquiry))}</span>
+              <span class="status-pill ${statusClass}">${esc(statusLabel)}</span>
+            </div>
+            <h3 class="sheet-title">${esc(displayTitle)}</h3>
+            ${enquiry.product_name ? `<div class="card-product">${ICONS.box} ${esc(enquiry.product_name)}</div>` : ''}
           </div>
-          <button class="sheet-close" data-close-sheet>${ICONS.close}</button>
+          <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+            ${renderStarButtonHtml(enquiry)}
+            <button class="sheet-close" data-close-sheet>${ICONS.close}</button>
+          </div>
         </div>
 
         ${
-          canManagePipeline
-            ? `<div class="detail-block">
-                <div class="detail-label">${esc(t('phone_owner_label'))}</div>
-                <div class="detail-phone-row">
-                  <strong style="font-size:17px;font-variant-numeric:tabular-nums;">${esc(enquiry.customer_phone)}</strong>
-                  <div style="display:flex;gap:6px;">
-                    <button class="btn btn-secondary btn-sm" id="copy-owner-phone">${ICONS.copy} ${esc(t('copy'))}</button>
-                    <a class="btn btn-emerald btn-sm" href="tel:${esc(enquiry.customer_phone)}" style="text-decoration:none;">${ICONS.phone} ${esc(t('call'))}</a>
+          showCustomerFields && enquiry.has_phone
+            ? canManagePipeline
+              ? `<div class="detail-block">
+                  <div class="detail-label">${esc(t('phone_owner_label'))}${isCustComplaint && enquiry.customer_name ? ` • ${esc(enquiry.customer_name)}` : ''}</div>
+                  <div class="detail-phone-row">
+                    <strong style="font-size:17px;font-variant-numeric:tabular-nums;">${esc(enquiry.customer_phone)}</strong>
+                    <div style="display:flex;gap:6px;">
+                      <button class="btn btn-secondary btn-sm" id="copy-owner-phone">${ICONS.copy} ${esc(t('copy'))}</button>
+                      <a class="btn btn-emerald btn-sm" href="tel:${esc(enquiry.customer_phone)}" style="text-decoration:none;">${ICONS.phone} ${esc(t('call'))}</a>
+                    </div>
                   </div>
-                </div>
-              </div>`
-            : `<div class="detail-block" style="display:flex;align-items:center;gap:8px;color:var(--slate-600);font-size:13.5px;">
-                ${ICONS.lock} <span>${t('number_protected_detail')}</span>
-              </div>`
+                </div>`
+              : `<div class="detail-block" style="display:flex;align-items:center;gap:8px;color:var(--slate-600);font-size:13.5px;">
+                  ${ICONS.lock} <span>${t('number_protected_detail')}</span>
+                </div>`
+            : ''
+        }
+
+        ${
+          enquiry.rejection_notes || rejectionImgs.length > 0 || rejectionAudio.length > 0
+            ? `<div class="rejection-box">
+                 <div class="detail-label" style="color:var(--rose-700);">${esc(t('rejection_feedback_label'))}${enquiry.rejected_at ? ` • ${esc(formatDateTime(enquiry.rejected_at))}` : ''}</div>
+                 ${enquiry.rejection_notes ? `<div class="detail-value" style="color:var(--rose-700);margin-top:4px;">${esc(enquiry.rejection_notes)}</div>` : ''}
+                 ${enquiry.rejected_by_name ? `<div class="field-help" style="color:var(--rose-700);margin-top:6px;">${esc(t('rejected_by_label'))}: <strong>${esc(enquiry.rejected_by_name)}</strong></div>` : ''}
+                 ${rejectionImgs.length > 0 ? renderGallery(rejectionImgs, 'rejection') : ''}
+                 ${rejectionAudio.length > 0 ? renderSavedAudioList(rejectionAudio, () => canManagePipeline) : ''}
+               </div>`
+            : ''
+        }
+
+        ${
+          enquiry.status === 'closure_requested'
+            ? `<div class="review-box">
+                 <div class="detail-label" style="color:#9d174d;">${esc(t('closure_review_title'))}</div>
+                 ${enquiry.completion_notes ? `<div class="detail-value" style="color:#831843;margin-top:4px;">${esc(enquiry.completion_notes)}</div>` : ''}
+                 ${enquiry.closure_requested_by_name ? `<div class="field-help" style="color:#9d174d;margin-top:6px;">${esc(t('proposed_by_label'))}: <strong>${esc(enquiry.closure_requested_by_name)}</strong>${enquiry.closure_requested_at ? ` • ${esc(formatDateTime(enquiry.closure_requested_at))}` : ''}</div>` : ''}
+               </div>`
+            : ''
         }
 
         <div class="detail-block">
-          <div class="detail-label">${esc(t('enquiry_desc_label'))}</div>
+          <div class="detail-label">${esc(typeLbl.descLabel)}</div>
           <div class="detail-value">${enquiry.description ? esc(enquiry.description) : `<span style="color:var(--slate-400);">${esc(t('no_desc'))}</span>`}</div>
           ${enquiry.created_by_name ? `<div class="field-help" style="margin-top:8px;">${esc(t('added_by'))}: <strong>${esc(enquiry.created_by_name)}</strong> • ${esc(formatDateTime(enquiry.created_at))}</div>` : ''}
         </div>
 
         <div class="detail-block">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-            <div class="detail-label" style="margin:0;">${esc(t('enquiry_photos'))} (${enquiryImgs.length})</div>
+            <div class="detail-label" style="margin:0;">${esc(typeLbl.photosLabel)} (${enquiryImgs.length})</div>
             ${
               canEditEnquiryMedia && enquiryImgs.length < 10
                 ? `<label class="link-btn" for="detail-add-eq-img" style="cursor:pointer;">+ ${esc(t('add_photos'))}</label>
@@ -1385,10 +1732,30 @@
         </div>
 
         <div class="detail-block">
-          <div class="detail-label" style="margin-bottom:6px;">${esc(t('enquiry_audio'))} (${enquiryAudio.length})</div>
+          <div class="detail-label" style="margin-bottom:6px;">${esc(typeLbl.audioLabel)} (${enquiryAudio.length})</div>
           ${canEditEnquiryMedia && enquiryAudio.length < 10 ? renderVoicePickerControls('detail-eq-voice') : ''}
           ${renderSavedAudioList(enquiryAudio, canDeleteAudioFn)}
         </div>
+
+        ${
+          isSnoozeRequested || isSnoozeApproved
+            ? `<div class="snooze-box">
+                 <div class="detail-label" style="color:var(--amber-700);">${esc(isSnoozeRequested ? t('snooze_pending_label') : t('snooze_active_label'))}</div>
+                 <div class="detail-value" style="color:var(--amber-700);font-weight:700;">${esc(formatDateTime(enquiry.snooze_until))}</div>
+                 ${enquiry.snooze_reason ? `<div class="field-help" style="color:var(--amber-700);">${esc(enquiry.snooze_reason)}</div>` : ''}
+                 ${
+                   canManagePipeline && isSnoozeRequested
+                     ? `<div class="button-row" style="margin-top:8px;">
+                          <button type="button" class="btn btn-emerald btn-sm" id="detail-snooze-approve">${esc(t('approve_snooze'))}</button>
+                          <button type="button" class="btn btn-danger-soft btn-sm" id="detail-snooze-reject">${esc(t('reject_snooze'))}</button>
+                        </div>`
+                     : canManagePipeline && isSnoozeApproved
+                     ? `<button type="button" class="btn btn-secondary btn-sm" id="detail-snooze-clear" style="margin-top:8px;">${esc(t('clear_snooze'))}</button>`
+                     : ''
+                 }
+               </div>`
+            : ''
+        }
 
         ${
           enquiry.completion_notes || completionImgs.length > 0 || completionAudio.length > 0 || enquiry.status === 'completed'
@@ -1426,9 +1793,16 @@
                   </select>
                   <button class="btn btn-primary btn-sm" id="detail-reassign-btn">${esc(t('save'))}</button>
                 </div>
+                <div class="detail-label" style="margin-top:12px;">${esc(t('reminder_freq_label'))}</div>
+                <div style="display:flex;gap:8px;margin-top:6px;">
+                  <select id="detail-reminder-select" style="flex:1;height:40px;border-radius:10px;border:1.5px solid var(--slate-200);padding:0 10px;background:#fff;">
+                    ${buildReminderOptionsHtml(enquiry.reminder_interval_minutes || 60)}
+                  </select>
+                  <button class="btn btn-secondary btn-sm" id="detail-reminder-save-btn">${esc(t('save'))}</button>
+                </div>
                 ${
                   enquiry.status === 'pending' && enquiry.assigned_to && enquiry.next_reminder_at
-                    ? `<div class="field-help" style="margin-top:7px;">${ICONS.clock} ${esc(t('auto_remind_help'))} ${esc(formatIntervalLabel(state.settings.reminder_interval_minutes))} • ${esc(formatCountdown(enquiry.next_reminder_at))}</div>`
+                    ? `<div class="field-help" style="margin-top:7px;">${ICONS.clock} ${esc(formatCountdown(enquiry.next_reminder_at))}</div>`
                     : ''
                 }
               </div>`
@@ -1443,13 +1817,26 @@
         <div class="button-stack" style="margin-top:14px;">
           ${
             !canManagePipeline && enquiry.status !== 'completed'
-              ? `<button class="btn btn-call btn-block" id="detail-call-btn">${ICONS.phone} ${esc(enquiry.call_count > 0 ? t('call_customer_again') : t('call_now'))}</button>
-                 <button class="btn btn-primary btn-block" id="detail-complete-btn">${ICONS.checkCircle} ${esc(t('mark_call_completed'))}</button>`
+              ? `${showCustomerFields && enquiry.has_phone ? `<button class="btn btn-call btn-block" id="detail-call-btn">${ICONS.phone} ${esc(enquiry.call_count > 0 ? t('call_customer_again') : t('call_now'))}</button>` : ''}
+                 ${enquiry.status !== 'closure_requested' ? `<button class="btn btn-primary btn-block" id="detail-complete-btn">${ICONS.checkCircle} ${esc(t('propose_closure_btn'))}</button>` : ''}`
               : ''
           }
           ${
-            canManagePipeline && enquiry.status !== 'completed'
+            canManagePipeline && enquiry.status === 'closure_requested'
+              ? `<div class="button-row">
+                   <button class="btn btn-emerald" id="detail-approve-closure-btn">${ICONS.check} ${esc(t('approve_closure_btn'))}</button>
+                   <button class="btn btn-danger-soft" id="detail-reject-closure-btn">${esc(t('reject_closure_btn'))}</button>
+                 </div>`
+              : ''
+          }
+          ${
+            canManagePipeline && enquiry.status !== 'completed' && enquiry.status !== 'closure_requested'
               ? `<button class="btn btn-emerald btn-block" id="detail-complete-btn">${ICONS.checkCircle} ${esc(t('mark_enquiry_closed'))}</button>`
+              : ''
+          }
+          ${
+            enquiry.status !== 'completed' && enquiry.assigned_to
+              ? `<button class="btn btn-secondary btn-block" id="detail-snooze-btn">${ICONS.clock} ${esc(canManagePipeline ? t('set_snooze_btn') : t('request_snooze_btn'))}</button>`
               : ''
           }
           ${
@@ -1460,7 +1847,7 @@
           ${
             isOwner
               ? `<div class="button-row">
-                   <button class="btn btn-secondary" id="detail-edit-btn">${esc(t('edit_enquiry'))}</button>
+                   <button class="btn btn-secondary" id="detail-edit-btn">${esc(typeLbl.editTitle)}</button>
                    <button class="btn btn-danger-soft" id="detail-delete-btn">${esc(t('delete'))}</button>
                  </div>`
               : ''
@@ -1481,8 +1868,84 @@
       sheetRoot.querySelectorAll('[data-open-img]').forEach((el) => {
         el.addEventListener('click', () => {
           const [key, idxStr] = el.dataset.openImg.split(':');
-          const list = key === 'enquiry' ? enquiryImgs : completionImgs;
+          const list = key === 'enquiry' ? enquiryImgs : key === 'rejection' ? rejectionImgs : completionImgs;
           openLightbox(list, parseInt(idxStr, 10), deleteHandler);
+        });
+      });
+
+      sheetRoot.querySelector('#detail-approve-closure-btn')?.addEventListener('click', async () => {
+        try {
+          await api(`/api/enquiries/${enquiry.id}/approve-closure`, { method: 'POST', body: {} });
+          showToast(t('approve_success_toast'), 'success');
+          closeSheet();
+          await loadAllData();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+
+      sheetRoot.querySelector('#detail-reject-closure-btn')?.addEventListener('click', () => {
+        openRejectClosureSheet(enquiry);
+      });
+
+      sheetRoot.querySelector('#detail-snooze-btn')?.addEventListener('click', () => {
+        openSnoozeSheet(enquiry);
+      });
+      sheetRoot.querySelector('#detail-snooze-approve')?.addEventListener('click', async () => {
+        try {
+          await api(`/api/enquiries/${enquiry.id}/snooze-approve`, { method: 'POST', body: {} });
+          showToast(t('snooze_approved_toast'), 'success');
+          await loadAllData({ quiet: true });
+          openEnquiryDetail(id);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+      sheetRoot.querySelector('#detail-snooze-reject')?.addEventListener('click', async () => {
+        try {
+          await api(`/api/enquiries/${enquiry.id}/snooze-reject`, { method: 'POST', body: {} });
+          showToast(t('snooze_rejected_toast'), 'info');
+          await loadAllData({ quiet: true });
+          openEnquiryDetail(id);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+      sheetRoot.querySelector('#detail-snooze-clear')?.addEventListener('click', async () => {
+        try {
+          await api(`/api/enquiries/${enquiry.id}/snooze-clear`, { method: 'POST', body: {} });
+          showToast(t('synced'), 'success');
+          await loadAllData({ quiet: true });
+          openEnquiryDetail(id);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+      sheetRoot.querySelector('#detail-reminder-save-btn')?.addEventListener('click', async () => {
+        const val = parseInt(sheetRoot.querySelector('#detail-reminder-select').value, 10);
+        try {
+          await api(`/api/enquiries/${enquiry.id}`, {
+            method: 'PATCH',
+            body: { reminder_interval_minutes: val },
+          });
+          showToast(t('synced'), 'success');
+          await loadAllData({ quiet: true });
+          openEnquiryDetail(id);
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+      sheetRoot.querySelectorAll('[data-star-id]').forEach((btn) => {
+        btn.addEventListener('click', async (ev) => {
+          ev.stopPropagation();
+          try {
+            const updated = await api(`/api/enquiries/${enquiry.id}/star`, { method: 'POST', body: {} });
+            btn.classList.toggle('starred', updated.is_starred);
+            btn.innerHTML = updated.is_starred ? ICONS.starFilled : ICONS.starOutline;
+            await loadAllData({ quiet: true });
+          } catch (err) {
+            showToast(err.message, 'error');
+          }
         });
       });
 
@@ -1724,6 +2187,49 @@
     });
   }
 
+  function renderWorkScheduleFieldsHtml(start = '11:00', end = '21:00', offDays = [2]) {
+    const dayLabels = t('days_short');
+    const offSet = new Set(Array.isArray(offDays) ? offDays.map(Number) : [2]);
+    return `
+      <div class="field">
+        <label>${esc(t('work_hours_label'))}</label>
+        <div class="work-hours-grid">
+          <div>
+            <input name="work_start" type="time" value="${esc(start || '11:00')}" aria-label="${esc(t('work_start_label'))}" />
+          </div>
+          <div>
+            <input name="work_end" type="time" value="${esc(end || '21:00')}" aria-label="${esc(t('work_end_label'))}" />
+          </div>
+        </div>
+        <div class="field-help">${esc(t('work_hours_help'))}</div>
+      </div>
+      <div class="field">
+        <label>${esc(t('weekly_off_label'))}</label>
+        <div class="day-chip-row">
+          ${dayLabels
+            .map(
+              (lbl, idx) =>
+                `<button type="button" class="day-chip ${offSet.has(idx) ? 'active' : ''}" data-off-day="${idx}">${esc(lbl)}</button>`
+            )
+            .join('')}
+        </div>
+      </div>
+    `;
+  }
+
+  function bindOffDayChips(containerEl, initialDays = [2]) {
+    const selected = new Set(Array.isArray(initialDays) ? initialDays.map(Number) : [2]);
+    containerEl.querySelectorAll('[data-off-day]').forEach((chip) => {
+      chip.addEventListener('click', () => {
+        const d = parseInt(chip.dataset.offDay, 10);
+        if (selected.has(d)) selected.delete(d);
+        else selected.add(d);
+        chip.classList.toggle('active', selected.has(d));
+      });
+    });
+    return () => Array.from(selected).sort((a, b) => a - b);
+  }
+
   function openAddStaffSheet() {
     const isOwner = state.user.role === 'owner';
     openSheet(`
@@ -1757,9 +2263,12 @@
           <label>${esc(t('initial_pin_label'))}</label>
           <input name="password" type="text" required minlength="4" />
         </div>
+        ${renderWorkScheduleFieldsHtml('11:00', '21:00', [2])}
         <button type="submit" class="btn btn-emerald btn-block">${esc(t('add_member'))}</button>
       </form>
     `);
+
+    const getOffDays = bindOffDayChips(sheetRoot, [2]);
 
     sheetRoot.querySelector('#add-staff-form').addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -1770,7 +2279,18 @@
       const password = fd.get('password');
       const role = isOwner ? String(fd.get('role') || 'sales') : 'sales';
       try {
-        await api('/api/staff', { method: 'POST', body: { name, phone, password, role } });
+        await api('/api/staff', {
+          method: 'POST',
+          body: {
+            name,
+            phone,
+            password,
+            role,
+            work_start: fd.get('work_start') || '11:00',
+            work_end: fd.get('work_end') || '21:00',
+            weekly_off_days: getOffDays(),
+          },
+        });
         await loadAllData();
         showShareCredentialsSheet({ name, phone, password });
       } catch (err) {
@@ -1853,6 +2373,7 @@
           <label>${esc(t('reset_pin_optional'))}</label>
           <input name="password" type="text" />
         </div>
+        ${renderWorkScheduleFieldsHtml(member.work_start || '11:00', member.work_end || '21:00', member.weekly_off_days || [2])}
         <div class="button-stack">
           <button type="submit" class="btn btn-primary btn-block">${esc(t('save_changes'))}</button>
           <div class="button-row">
@@ -1867,11 +2388,19 @@
       </form>
     `);
 
+    const getOffDays = bindOffDayChips(sheetRoot, member.weekly_off_days || [2]);
+
     sheetRoot.querySelector('#edit-staff-form').addEventListener('submit', async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
       const errBox = sheetRoot.querySelector('#edit-staff-error');
-      const body = { name: fd.get('name'), phone: fd.get('phone') };
+      const body = {
+        name: fd.get('name'),
+        phone: fd.get('phone'),
+        work_start: fd.get('work_start') || '11:00',
+        work_end: fd.get('work_end') || '21:00',
+        weekly_off_days: getOffDays(),
+      };
       if (isOwner) body.role = fd.get('role');
       const pw = String(fd.get('password') || '').trim();
       if (pw) body.password = pw;
@@ -2320,17 +2849,9 @@
   }
 
   function renderCompactEnquiryRow(e) {
-    const isOverdue = e.status === 'pending' && e.reminder_count > 0;
-    const statusClass = isOverdue ? 'overdue' : e.status;
-    const statusLabel = isOverdue
-      ? t('status_overdue')
-      : e.status === 'pending'
-      ? t('status_pending')
-      : e.status === 'contacted'
-      ? t('status_contacted')
-      : t('status_completed');
-
-    const parts = [e.product_name];
+    const sm = statusMetaFor(e);
+    const parts = [itemTypeBadgeText(e)];
+    if (e.product_name) parts.push(e.product_name);
     parts.push(e.assigned_to_name || t('unassigned'));
     parts.push(timeAgo(e.updated_at || e.created_at));
     if (e.image_count > 0) parts.push(`📷 ${e.image_count}`);
@@ -2340,12 +2861,13 @@
       <button type="button" class="compact-row" data-open-id="${e.id}">
         <div class="compact-row-main">
           <div class="compact-row-top">
-            <span class="compact-row-name">${esc(e.customer_name)}</span>
+            <span class="compact-row-name">${esc(itemDisplayTitle(e))}</span>
           </div>
           <div class="compact-row-sub">${esc(parts.join(' · '))}</div>
         </div>
         <div class="compact-row-right">
-          <span class="status-pill ${statusClass}">${esc(statusLabel)}</span>
+          ${renderStarButtonHtml(e)}
+          <span class="status-pill ${sm.cls}">${esc(sm.label)}</span>
           <span class="compact-chevron">›</span>
         </div>
       </button>
@@ -2358,16 +2880,60 @@
     const isManager = role === 'manager';
     const isSales = role === 'sales';
     const c = state.meta.counts;
-    const hasOverdue = c.overdue > 0;
 
+    // Requirement #8: Ultra-clean Owner Dashboard
+    // ONLY: big + button, small pending pipeline buttons per type, and small Manage Team button!
+    if (isOwner) {
+      return `
+        <div class="owner-dash-wrap">
+          <button type="button" class="owner-big-plus-btn" data-goto-tab="create">
+            <div class="owner-big-plus-circle">${ICONS.plusLg}</div>
+            <span class="owner-big-plus-label">${esc(t('add_new'))}</span>
+          </button>
+
+          <div class="owner-small-grid">
+            <button type="button" class="owner-small-btn" data-open-type-pending="enquiry">
+              <span class="owner-small-count">${c.pending_enquiries || 0}</span>
+              <span class="owner-small-label">${esc(t('tile_enquiries'))}</span>
+            </button>
+            <button type="button" class="owner-small-btn" data-open-type-pending="task">
+              <span class="owner-small-count">${c.pending_tasks || 0}</span>
+              <span class="owner-small-label">${esc(t('tile_tasks'))}</span>
+            </button>
+            <button type="button" class="owner-small-btn" data-open-type-pending="complaint">
+              <span class="owner-small-count">${c.pending_complaints || 0}</span>
+              <span class="owner-small-label">${esc(t('tile_complaints'))}</span>
+            </button>
+          </div>
+
+          <button type="button" class="owner-team-btn" data-goto-tab="team">
+            ${ICONS.users}
+            <span>${esc(t('manage_team'))}</span>
+          </button>
+        </div>
+      `;
+    }
+
+    const hasReview = !isSales && c.closure_requested > 0;
+    const hasOverdue = c.overdue > 0;
     const topLabel = isSales ? t('dash_pending_calls') : t('dash_pending_enquiries');
     const roseTitle = isSales ? t('dash_live_activity') : t('dash_live_pipeline');
-    const roseStatusLine = hasOverdue
+    const roseStatusLine = hasReview
+      ? `${c.closure_requested} ${t('dash_review_needed')}`
+      : hasOverdue
       ? `${c.overdue} ${t('dash_overdue_title')}`
       : t('dash_all_clear_title');
-    const roseBody = hasOverdue ? t('dash_overdue_body') : t('dash_all_clear_body');
-    const roseFoot = hasOverdue ? t('dash_status_overdue') : t('dash_status_clear');
-    const roseTargetStatus = hasOverdue ? 'overdue' : 'active';
+    const roseBody = hasReview
+      ? t('dash_review_body')
+      : hasOverdue
+      ? t('dash_overdue_body')
+      : t('dash_all_clear_body');
+    const roseFoot = hasReview
+      ? t('dash_status_review')
+      : hasOverdue
+      ? t('dash_status_overdue')
+      : t('dash_status_clear');
+    const roseTarget = hasReview ? 'closure_requested' : hasOverdue ? 'overdue' : 'active';
 
     const makeTile = ({ icon, label, count = null, action = '', value = '' }) => `
       <button type="button" class="dash-tile" ${action ? `data-${action}="${esc(value)}"` : ''}>
@@ -2377,35 +2943,23 @@
       </button>
     `;
 
-    let tilesHtml = '';
-    if (isOwner) {
-      tilesHtml = [
-        makeTile({ icon: ICONS.plusLg, label: t('tile_new_enquiry'), action: 'goto-tab', value: 'create' }),
-        makeTile({ icon: ICONS.clockTile, label: t('tile_pending'), count: c.pending, action: 'open-list', value: 'pending' }),
-        makeTile({ icon: ICONS.phoneLg, label: t('tile_contacted'), count: c.contacted, action: 'open-list', value: 'contacted' }),
-        makeTile({ icon: ICONS.checkLg, label: t('tile_completed'), count: c.completed, action: 'open-list', value: 'completed' }),
-        makeTile({ icon: ICONS.listLg, label: t('tile_all_leads'), count: c.total, action: 'open-list', value: 'all' }),
-        makeTile({ icon: ICONS.usersLg, label: t('tile_team'), action: 'goto-tab', value: 'team' }),
-      ].join('');
-    } else if (isManager) {
-      tilesHtml = [
-        makeTile({ icon: ICONS.plusLg, label: t('tile_new_enquiry'), action: 'goto-tab', value: 'create' }),
-        makeTile({ icon: ICONS.clockTile, label: t('tile_pending'), count: c.pending, action: 'open-list', value: 'pending' }),
-        makeTile({ icon: ICONS.phoneLg, label: t('tile_contacted'), count: c.contacted, action: 'open-list', value: 'contacted' }),
-        makeTile({ icon: ICONS.checkLg, label: t('tile_completed'), count: c.completed, action: 'open-list', value: 'completed' }),
-        makeTile({ icon: ICONS.userPlus, label: t('tile_unassigned'), count: c.unassigned, action: 'open-list', value: 'unassigned' }),
-        makeTile({ icon: ICONS.usersLg, label: t('tile_team'), action: 'goto-tab', value: 'team' }),
-      ].join('');
-    } else {
-      tilesHtml = [
-        makeTile({ icon: ICONS.clockTile, label: t('tile_pending_calls'), count: c.pending, action: 'open-list', value: 'pending' }),
-        makeTile({ icon: ICONS.phoneLg, label: t('tile_followup'), count: c.contacted, action: 'open-list', value: 'contacted' }),
-        makeTile({ icon: ICONS.checkLg, label: t('tile_completed'), count: c.completed, action: 'open-list', value: 'completed' }),
-        makeTile({ icon: ICONS.plusLg, label: t('tile_add_direct'), action: 'goto-tab', value: 'create' }),
-        makeTile({ icon: ICONS.listLg, label: t('tile_my_leads'), count: c.total, action: 'open-list', value: 'all' }),
-        makeTile({ icon: ICONS.bellLg, label: t('tile_alerts'), count: state.unreadCount, action: 'goto-tab', value: 'alerts' }),
-      ].join('');
-    }
+    const tilesHtml = isManager
+      ? [
+          makeTile({ icon: ICONS.phoneLg, label: t('tile_enquiries'), count: c.enquiries, action: 'open-type', value: 'enquiry' }),
+          makeTile({ icon: ICONS.listLg, label: t('tile_tasks'), count: c.tasks, action: 'open-type', value: 'task' }),
+          makeTile({ icon: ICONS.alert, label: t('tile_complaints'), count: c.complaints, action: 'open-type', value: 'complaint' }),
+          makeTile({ icon: ICONS.checkLg, label: t('tile_closure_review'), count: c.closure_requested, action: 'open-list', value: 'closure_requested' }),
+          makeTile({ icon: ICONS.plusLg, label: t('tile_new_item'), action: 'goto-tab', value: 'create' }),
+          makeTile({ icon: ICONS.usersLg, label: t('tile_team'), action: 'goto-tab', value: 'team' }),
+        ].join('')
+      : [
+          makeTile({ icon: ICONS.clockTile, label: t('tile_pending_calls'), count: c.pending, action: 'open-list', value: 'pending' }),
+          makeTile({ icon: ICONS.phoneLg, label: t('tile_followup'), count: c.contacted, action: 'open-list', value: 'contacted' }),
+          makeTile({ icon: ICONS.listLg, label: t('tile_tasks'), count: c.tasks, action: 'open-type', value: 'task' }),
+          makeTile({ icon: ICONS.alert, label: t('tile_complaints'), count: c.complaints, action: 'open-type', value: 'complaint' }),
+          makeTile({ icon: ICONS.plusLg, label: t('tile_add_direct'), action: 'goto-tab', value: 'create' }),
+          makeTile({ icon: ICONS.bellLg, label: t('tile_alerts'), count: state.unreadCount, action: 'goto-tab', value: 'alerts' }),
+        ].join('');
 
     return `
       <div class="dash-stack">
@@ -2418,14 +2972,14 @@
           <div class="dash-hero-sub">${esc(t('tap_to_view_list'))} ›</div>
         </button>
 
-        <button type="button" class="dash-hero-rose" data-open-list="${roseTargetStatus}">
+        <button type="button" class="dash-hero-rose" data-open-list="${roseTarget}">
           <div class="dash-rose-watermark">${ICONS.networkBg}</div>
           <div class="dash-rose-header">
             ${ICONS.activity}
             <span>${esc(roseTitle)}</span>
           </div>
           <div class="dash-rose-status-line">
-            <span class="dash-rose-dot ${hasOverdue ? 'alert' : ''}"></span>
+            <span class="dash-rose-dot ${hasOverdue || hasReview ? 'alert' : ''}"></span>
             <span>${esc(roseStatusLine)}</span>
           </div>
           <div class="dash-rose-body">${esc(roseBody)}</div>
@@ -2440,7 +2994,11 @@
   }
 
   function currentListHeading() {
+    if (state.filterStatus === 'closure_requested') return t('tile_closure_review');
     if (state.filterStaff === 'unassigned') return t('list_unassigned_enquiries');
+    if (state.filterType === 'task') return t('type_tasks');
+    if (state.filterType === 'complaint') return t('type_complaints');
+    if (state.filterType === 'enquiry') return t('type_enquiries');
     if (state.filterStatus === 'pending') return t('tile_pending');
     if (state.filterStatus === 'contacted') return t('tile_contacted');
     if (state.filterStatus === 'completed') return t('tile_completed');
@@ -2449,13 +3007,28 @@
   }
 
   function renderListFilterChips() {
+    const types = [
+      { key: 'all', label: t('type_all') },
+      { key: 'enquiry', label: t('type_enquiries') },
+      { key: 'task', label: t('type_tasks') },
+      { key: 'complaint', label: t('type_complaints') },
+    ];
     const chips = [
       { key: 'all', label: t('kpi_total') },
       { key: 'pending', label: t('kpi_pending') },
       { key: 'contacted', label: t('kpi_called') },
+      { key: 'closure_requested', label: t('status_closure_requested') },
       { key: 'completed', label: t('kpi_done') },
     ];
     return `
+      <div class="filter-scroll">
+        ${types
+          .map(
+            (tp) =>
+              `<button type="button" class="chip ${state.filterType === tp.key ? 'active' : ''}" data-filter-type="${tp.key}">${esc(tp.label)}</button>`
+          )
+          .join('')}
+      </div>
       <div class="filter-scroll">
         ${chips
           .map(
@@ -2468,6 +3041,7 @@
   }
 
   function renderOwnerPipelineTab() {
+    const addType = state.filterType !== 'all' ? state.filterType : 'enquiry';
     const staffOpts = state.staff
       .filter((s) => s.role === 'sales')
       .map(
@@ -2482,16 +3056,13 @@
            <p class="list-hint">${esc(t('tap_for_details'))}</p>`
         : `<div class="empty-state">
              <div class="empty-icon">${ICONS.inbox}</div>
-             <h3>${esc(t('no_enquiries_title'))}</h3>
-             <p>${esc(state.searchQuery || state.filterStatus !== 'all' || state.filterStaff ? t('no_enquiries_filter') : t('no_enquiries_owner'))}</p>
-             <button class="btn btn-emerald btn-sm" data-goto-tab="create">${ICONS.plus} ${esc(t('create_enquiry_btn'))}</button>
+             <h3>${esc(t('no_items_title'))}</h3>
+             <p>${esc(t('no_items_sub'))}</p>
+             <button class="btn btn-emerald btn-sm" data-add-type="${addType}">${ICONS.plus} ${esc(t('add_new'))}</button>
            </div>`;
 
     return `
-      <div class="list-topbar">
-        <button type="button" class="list-back-btn" data-goto-tab="dashboard">${ICONS.backArrow} ${esc(t('back_dashboard'))}</button>
-        <h2 class="list-heading">${esc(currentListHeading())} (${state.enquiries.length})</h2>
-      </div>
+      ${renderScreenBackBar(`${currentListHeading()} (${state.enquiries.length})`, `<button type="button" class="list-add-btn" data-add-type="${addType}" title="${esc(t('add_new'))}">${ICONS.plus}</button>`)}
       ${renderListFilterChips()}
       <div class="search-row">
         <div class="search-box">
@@ -2509,20 +3080,19 @@
   }
 
   function renderSalesLeadsTab() {
+    const addType = state.filterType !== 'all' ? state.filterType : 'enquiry';
     const cardsHtml =
       state.enquiries.length > 0
         ? `<div class="card-list">${state.enquiries.map((e) => renderEnquiryCard(e, false)).join('')}</div>`
         : `<div class="empty-state">
              <div class="empty-icon">${state.filterStatus === 'completed' ? ICONS.checkCircle : ICONS.inbox}</div>
-             <h3>${esc(state.filterStatus === 'completed' ? t('no_completed_title') : t('all_caught_up'))}</h3>
-             <p>${esc(state.filterStatus === 'completed' ? t('no_completed_sub') : t('all_caught_up_sub'))}</p>
+             <h3>${esc(state.filterStatus === 'completed' ? t('no_completed_title') : t('no_items_title'))}</h3>
+             <p>${esc(t('no_items_sub'))}</p>
+             <button class="btn btn-emerald btn-sm" data-add-type="${addType}">${ICONS.plus} ${esc(t('add_new'))}</button>
            </div>`;
 
     return `
-      <div class="list-topbar">
-        <button type="button" class="list-back-btn" data-goto-tab="dashboard">${ICONS.backArrow} ${esc(t('back_dashboard'))}</button>
-        <h2 class="list-heading">${esc(currentListHeading())} (${state.enquiries.length})</h2>
-      </div>
+      ${renderScreenBackBar(`${currentListHeading()} (${state.enquiries.length})`, `<button type="button" class="list-add-btn" data-add-type="${addType}" title="${esc(t('add_new'))}">${ICONS.plus}</button>`)}
       ${renderListFilterChips()}
       <div class="search-box">
         ${ICONS.search}
@@ -2533,19 +3103,16 @@
   }
 
   function renderEnquiryCard(e, isOwner) {
-    const isOverdue = e.status === 'pending' && e.reminder_count > 0;
-    const statusClass = isOverdue ? 'overdue' : e.status;
-    const statusLabel = isOverdue
-      ? t('status_overdue')
-      : e.status === 'pending'
-      ? t('status_pending')
-      : e.status === 'contacted'
-      ? t('status_contacted')
-      : t('status_completed');
+    const sm = statusMetaFor(e);
+    const isEnquiry = !e.item_type || e.item_type === 'enquiry';
+    const isCustComplaint = e.item_type === 'complaint' && e.complaint_category === 'customer';
+    const showPhone = (isEnquiry || isCustComplaint) && e.has_phone;
 
-    const phoneMeta = isOwner
-      ? `<span class="meta-item phone-owner">${ICONS.phone} ${esc(e.customer_phone)}</span>`
-      : `<span class="meta-item phone-protected">${ICONS.lock} ${esc(t('number_hidden'))}</span>`;
+    const phoneMeta = showPhone
+      ? isOwner
+        ? `<span class="meta-item phone-owner">${ICONS.phone} ${esc(e.customer_phone)}</span>`
+        : `<span class="meta-item phone-protected">${ICONS.lock} ${esc(t('number_hidden'))}</span>`
+      : '';
 
     const assignedMeta = isOwner
       ? e.assigned_to_name
@@ -2573,19 +3140,22 @@
         ? `<span class="meta-item">${ICONS.clock} ${esc(formatCountdown(e.next_reminder_at))}</span>`
         : `<span class="meta-item">${ICONS.clock} ${esc(timeAgo(e.updated_at || e.created_at))}</span>`;
 
+    const rejBlock =
+      e.rejection_notes && e.status !== 'completed'
+        ? `<div class="card-notes-preview" style="background:var(--rose-50);border-color:#f3b5c4;color:var(--rose-700);"><strong>${esc(t('rejection_feedback_label'))}:</strong> ${esc(e.rejection_notes)}</div>`
+        : '';
+
     const notesBlock = e.completion_notes
       ? `<div class="card-notes-preview"><strong>${esc(t('notes_label'))}</strong> ${esc(e.completion_notes)}</div>`
       : '';
 
     let actionsHtml = '';
-    if (!isOwner && e.status !== 'completed') {
+    if (!isOwner && e.status !== 'completed' && e.status !== 'closure_requested') {
       actionsHtml = `
         <div class="card-actions">
-          <button class="btn btn-call" data-call-id="${e.id}">
-            ${ICONS.phone} ${esc(e.call_count > 0 ? t('call_again') : t('call_now'))}
-          </button>
-          <button class="btn btn-secondary" data-complete-id="${e.id}">
-            ${ICONS.check} ${esc(t('complete'))}
+          ${showPhone ? `<button class="btn btn-call" data-call-id="${e.id}">${ICONS.phone} ${esc(e.call_count > 0 ? t('call_again') : t('call_now'))}</button>` : ''}
+          <button class="btn btn-secondary" ${showPhone ? '' : 'style="flex:1;"'} data-complete-id="${e.id}">
+            ${ICONS.check} ${esc(t('propose_closure_title'))}
           </button>
         </div>
       `;
@@ -2599,17 +3169,20 @@
     }
 
     return `
-      <article class="enquiry-card status-${esc(e.status)} ${isOverdue ? 'is-overdue' : ''}">
+      <article class="enquiry-card status-${esc(e.status)} ${sm.isOverdue ? 'is-overdue' : ''}">
         <div class="card-clickable" data-open-id="${e.id}">
           <div class="card-top">
             <div style="min-width:0;">
-              <div class="card-customer">${esc(e.customer_name)}</div>
-              <div class="card-product">${ICONS.box} ${esc(e.product_name)}</div>
+              <div style="margin-bottom:4px;"><span class="type-badge ${esc(e.item_type || 'enquiry')}">${esc(itemTypeBadgeText(e))}</span></div>
+              <div class="card-customer">${esc(itemDisplayTitle(e))}</div>
+              ${e.product_name ? `<div class="card-product">${ICONS.box} ${esc(e.product_name)}</div>` : ''}
             </div>
-            <span class="status-pill ${statusClass}">${esc(statusLabel)}</span>
+            <span class="status-pill ${sm.cls}">${esc(sm.label)}</span>
           </div>
           ${e.description ? `<p class="card-desc" style="margin-top:8px;">${esc(e.description)}</p>` : ''}
         </div>
+        <div style="display:flex;justify-content:flex-end;margin-top:-4px;">${renderStarButtonHtml(e)}</div>
+        ${rejBlock}
         ${notesBlock}
         <div class="card-meta-row card-clickable" data-open-id="${e.id}">
           ${phoneMeta}
@@ -2629,16 +3202,20 @@
     const isOwner = state.user.role === 'owner';
     const isManager = state.user.role === 'manager';
     const isSales = state.user.role === 'sales';
-    const activeStaff = state.staff.filter((s) => s.is_active && s.role === 'sales');
+    const itemType = state.createItemType || 'enquiry';
+    const compCat = state.createComplaintCat || 'internal';
+    const isEnquiry = itemType === 'enquiry';
+    const isTask = itemType === 'task';
+    const isComplaint = itemType === 'complaint';
+    const showCustomerFields = isEnquiry || (isComplaint && compCat === 'customer');
+    const typeLbl = getTypeLabels(itemType);
+
+    const assignableStaff = state.staff.filter((s) =>
+      s.is_active && (isOwner || s.role === 'sales')
+    );
     const productOptions = (state.meta.products || [])
       .map((p) => `<option value="${esc(p)}"></option>`)
       .join('');
-
-    const subText = isSales
-      ? t('sales_direct_sub')
-      : isManager
-      ? t('manager_direct_sub')
-      : t('new_enquiry_sub');
 
     const assignFieldHtml = isSales
       ? `<div class="info-note">${esc(t('sales_direct_auto_note'))}</div>`
@@ -2647,37 +3224,81 @@
            <select id="eq-staff" name="assigned_to">
              ${isManager ? `<option value="${state.user.id}">${esc(t('myself_direct'))}</option>` : ''}
              <option value="">${esc(t('assign_later'))}</option>
-             ${activeStaff.map((s) => `<option value="${s.id}">${esc(s.name)} (${esc(s.phone)})</option>`).join('')}
+             ${assignableStaff
+               .map(
+                 (s) =>
+                   `<option value="${s.id}">${esc(s.name)} (${esc(s.role === 'manager' ? t('manager') : t('sales'))})</option>`
+               )
+               .join('')}
            </select>
-           <div class="field-help">${esc(t('auto_remind_help'))} <strong>${esc(formatIntervalLabel(state.settings.reminder_interval_minutes))}</strong>.</div>
+         </div>
+         <div class="field">
+           <label for="eq-reminder-freq">${esc(t('reminder_freq_label'))}</label>
+           <select id="eq-reminder-freq" name="reminder_interval_minutes">
+             ${buildReminderOptionsHtml(60)}
+           </select>
+           <div class="field-help">${esc(t('reminder_freq_help'))}</div>
          </div>`;
 
     return `
+      ${renderScreenBackBar(typeLbl.newTitle)}
       <div class="form-card">
-        <h2 class="section-title">${esc(t('new_enquiry_title'))}</h2>
-        <p class="section-sub">${esc(subText)}</p>
-        <div id="create-eq-error" class="form-error hidden"></div>
-        <form id="create-eq-form">
+        <div class="segmented-tabs">
+          <button type="button" class="seg-btn ${isEnquiry ? 'active' : ''}" data-create-type="enquiry">${esc(t('type_enquiry'))}</button>
+          <button type="button" class="seg-btn ${isTask ? 'active' : ''}" data-create-type="task">${esc(t('type_task'))}</button>
+          <button type="button" class="seg-btn ${isComplaint ? 'active' : ''}" data-create-type="complaint">${esc(t('type_complaint'))}</button>
+        </div>
+
+        <h2 class="section-title">${esc(typeLbl.newTitle)}</h2>
+        <div id="create-eq-error" class="form-error hidden" style="margin-top:10px;"></div>
+        <form id="create-eq-form" style="margin-top:12px;">
+          ${
+            isComplaint
+              ? `<div class="field">
+                   <label>${esc(t('complaint_cat_label'))}</label>
+                   <div class="segmented-tabs two" style="margin-bottom:0;">
+                     <button type="button" class="seg-btn ${compCat === 'internal' ? 'active' : ''}" data-complaint-cat="internal">${esc(t('complaint_internal'))}</button>
+                     <button type="button" class="seg-btn ${compCat === 'customer' ? 'active' : ''}" data-complaint-cat="customer">${esc(t('complaint_customer'))}</button>
+                   </div>
+                 </div>`
+              : ''
+          }
+          ${
+            isTask || isComplaint
+              ? `<div class="field">
+                   <label for="eq-title">${esc(isTask ? t('task_title_label') : t('complaint_title_label'))}</label>
+                   <input id="eq-title" name="title" required />
+                 </div>`
+              : ''
+          }
+          ${
+            showCustomerFields
+              ? `<div class="field">
+                   <label for="eq-name">${esc(t('customer_name_label'))}</label>
+                   <input id="eq-name" name="customer_name" required />
+                 </div>
+                 <div class="field">
+                   <label for="eq-phone">${esc(t('customer_phone_label'))}</label>
+                   <input id="eq-phone" name="customer_phone" type="tel" inputmode="tel" placeholder="+91 9876543210" required />
+                   ${isOwner ? `<div class="field-help">${ICONS.lock} ${esc(t('customer_phone_help'))}</div>` : ''}
+                 </div>`
+              : ''
+          }
+          ${
+            isEnquiry || isComplaint
+              ? `<div class="field">
+                   <label for="eq-product">${esc(isEnquiry ? t('product_name_label') : t('product_optional_label'))}</label>
+                   <input id="eq-product" name="product_name" list="product-suggestions" ${isEnquiry ? 'required' : ''} />
+                   <datalist id="product-suggestions">${productOptions}</datalist>
+                 </div>`
+              : ''
+          }
           <div class="field">
-            <label for="eq-name">${esc(t('customer_name_label'))}</label>
-            <input id="eq-name" name="customer_name" required />
+            <label for="eq-desc">${esc(typeLbl.descLabel)}</label>
+            <textarea id="eq-desc" name="description" placeholder="${esc(typeLbl.descLabel)}…"></textarea>
           </div>
           <div class="field">
-            <label for="eq-phone">${esc(t('customer_phone_label'))}</label>
-            <input id="eq-phone" name="customer_phone" type="tel" inputmode="tel" placeholder="+91 9876543210" required />
-            ${isOwner ? `<div class="field-help">${ICONS.lock} ${esc(t('customer_phone_help'))}</div>` : ''}
-          </div>
-          <div class="field">
-            <label for="eq-product">${esc(t('product_name_label'))}</label>
-            <input id="eq-product" name="product_name" list="product-suggestions" required />
-            <datalist id="product-suggestions">${productOptions}</datalist>
-          </div>
-          <div class="field">
-            <label for="eq-desc">${esc(t('enquiry_desc_input'))}</label>
-            <textarea id="eq-desc" name="description" placeholder="${esc(t('enquiry_desc_ph'))}"></textarea>
-          </div>
-          <div class="field">
-            <label>${esc(t('enquiry_photos'))}</label>
+            <label>${esc(typeLbl.photosLabel)}</label>
             <label class="img-picker-btn" for="create-eq-img-input">
               ${ICONS.camera} <span>${esc(t('add_photos'))}</span>
             </label>
@@ -2686,19 +3307,19 @@
             <div id="create-thumbs-wrap">${renderDraftThumbs(state.createDraftFiles, 'create')}</div>
           </div>
           <div class="field">
-            <label>${esc(t('enquiry_audio'))}</label>
+            <label>${esc(typeLbl.audioLabel)}</label>
             ${renderVoicePickerControls('create-eq-voice')}
           </div>
           ${assignFieldHtml}
           <label class="close-now-toggle">
             <input type="checkbox" id="eq-close-now" name="close_now" />
-            <span>${esc(t('close_immediately_label'))}</span>
+            <span>${esc(isSales ? t('propose_closure_toggle') : t('close_immediately_label'))}</span>
           </label>
           <div id="eq-closing-notes-wrap" class="field hidden">
             <label for="eq-closing-notes">${esc(t('closing_notes_label'))}</label>
             <textarea id="eq-closing-notes" name="completion_notes" placeholder="${esc(t('call_notes_ph'))}"></textarea>
           </div>
-          <button type="submit" class="btn btn-emerald btn-block" id="create-eq-btn">${ICONS.plus} ${esc(isOwner ? t('create_assign_btn') : t('create_save_btn'))}</button>
+          <button type="submit" class="btn btn-emerald btn-block" id="create-eq-btn">${ICONS.plus} ${esc(isOwner ? typeLbl.assignBtn : typeLbl.saveBtn)}</button>
         </form>
       </div>
     `;
@@ -2726,6 +3347,9 @@
                     </div>
                   </div>
                   <button class="btn btn-secondary btn-sm" data-manage-staff="${m.id}">${esc(t('manage'))}</button>
+                </div>
+                <div class="staff-schedule-meta">
+                  ${ICONS.clock} ${esc(formatTime12h(m.work_start || '11:00'))} – ${esc(formatTime12h(m.work_end || '21:00'))} IST · Off: ${esc((m.weekly_off_days || [2]).map((d) => t('days_short')[d] || '').filter(Boolean).join(', ') || 'None')}
                 </div>
                 ${
                   m.role === 'sales'
@@ -2756,13 +3380,8 @@
            </div>`;
 
     return `
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;">
-        <div>
-          <h2 class="section-title">${esc(t('sales_team'))}</h2>
-          <p class="section-sub" style="margin-bottom:0;">${esc(isOwner ? t('owner_team_sub') : t('manager_team_sub'))}</p>
-        </div>
-        <button class="btn btn-emerald btn-sm" id="add-staff-btn">${ICONS.plus} ${esc(t('add_member'))}</button>
-      </div>
+      ${renderScreenBackBar(t('sales_team'), `<button class="list-add-btn" id="add-staff-btn" title="${esc(t('add_member'))}">${ICONS.plus}</button>`)}
+      <p class="section-sub" style="margin-bottom:0;">${esc(isOwner ? t('owner_team_sub') : t('manager_team_sub'))}</p>
       ${cards}
     `;
   }
@@ -2799,17 +3418,8 @@
            </div>`;
 
     return `
-      <div class="notif-header-bar">
-        <div>
-          <h2 class="section-title">${esc(t('alerts_title'))}</h2>
-          <p class="section-sub" style="margin-bottom:0;">${state.unreadCount} ${esc(t('unread'))}</p>
-        </div>
-        ${
-          state.unreadCount > 0
-            ? `<button class="btn btn-secondary btn-sm" id="mark-all-read-btn">${esc(t('mark_all_read'))}</button>`
-            : ''
-        }
-      </div>
+      ${renderScreenBackBar(t('alerts_title'), state.unreadCount > 0 ? `<button class="btn btn-secondary btn-sm" id="mark-all-read-btn">${esc(t('mark_all_read'))}</button>` : '')}
+      <p class="section-sub" style="margin-bottom:0;">${state.unreadCount} ${esc(t('unread'))}</p>
       ${listHtml}
     `;
   }
@@ -2887,14 +3497,33 @@
     appEl.querySelector('#banner-enable-push')?.addEventListener('click', () => enablePushNotifications());
     appEl.querySelector('#banner-install-app')?.addEventListener('click', triggerInstall);
 
+    appEl.querySelectorAll('[data-go-back]').forEach((btn) => {
+      btn.addEventListener('click', goBack);
+    });
+
+    appEl.querySelectorAll('[data-star-id]').forEach((btn) => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const starId = parseInt(btn.dataset.starId, 10);
+        try {
+          await api(`/api/enquiries/${starId}/star`, { method: 'POST', body: {} });
+          await loadAllData();
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      });
+    });
+
     appEl.querySelectorAll('[data-tab]').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const next = btn.dataset.tab;
         if (next === state.activeTab) return;
+        pushNavHistory();
         state.activeTab = next;
         state.searchQuery = '';
         if (next === 'list') {
           state.filterStatus = 'all';
+          state.filterType = 'all';
           state.filterStaff = '';
         }
         if (next === 'create') {
@@ -2907,9 +3536,11 @@
 
     appEl.querySelectorAll('[data-open-list]').forEach((btn) => {
       btn.addEventListener('click', async () => {
+        pushNavHistory();
         const target = btn.dataset.openList;
         state.activeTab = 'list';
         state.searchQuery = '';
+        state.filterType = 'all';
         if (target === 'unassigned') {
           state.filterStatus = 'all';
           state.filterStaff = 'unassigned';
@@ -2921,8 +3552,63 @@
       });
     });
 
+    appEl.querySelectorAll('[data-open-type]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        pushNavHistory();
+        state.activeTab = 'list';
+        state.searchQuery = '';
+        state.filterType = btn.dataset.openType || 'all';
+        state.filterStatus = 'all';
+        state.filterStaff = '';
+        await loadAllData();
+      });
+    });
+
+    appEl.querySelectorAll('[data-open-type-pending]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        pushNavHistory();
+        state.activeTab = 'list';
+        state.searchQuery = '';
+        state.filterType = btn.dataset.openTypePending || 'all';
+        state.filterStatus = 'active';
+        state.filterStaff = '';
+        await loadAllData();
+      });
+    });
+
+    appEl.querySelectorAll('[data-add-type]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        pushNavHistory();
+        state.createItemType = btn.dataset.addType || 'enquiry';
+        state.activeTab = 'create';
+        render();
+      });
+    });
+
+    appEl.querySelectorAll('[data-filter-type]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        state.filterType = btn.dataset.filterType;
+        await loadAllData();
+      });
+    });
+
+    appEl.querySelectorAll('[data-create-type]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.createItemType = btn.dataset.createType;
+        render();
+      });
+    });
+
+    appEl.querySelectorAll('[data-complaint-cat]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.createComplaintCat = btn.dataset.complaintCat;
+        render();
+      });
+    });
+
     appEl.querySelectorAll('[data-goto-tab]').forEach((btn) => {
       btn.addEventListener('click', () => {
+        pushNavHistory();
         state.activeTab = btn.dataset.gotoTab;
         render();
       });
@@ -3043,11 +3729,17 @@
           const created = await api('/api/enquiries', {
             method: 'POST',
             body: {
-              customer_name: fd.get('customer_name'),
-              customer_phone: fd.get('customer_phone'),
-              product_name: fd.get('product_name'),
-              description: fd.get('description'),
+              item_type: state.createItemType || 'enquiry',
+              complaint_category: state.createItemType === 'complaint' ? state.createComplaintCat : null,
+              title: fd.get('title') || '',
+              customer_name: fd.get('customer_name') || '',
+              customer_phone: fd.get('customer_phone') || '',
+              product_name: fd.get('product_name') || '',
+              description: fd.get('description') || '',
               assigned_to: assignedVal ? parseInt(assignedVal, 10) : null,
+              reminder_interval_minutes: fd.get('reminder_interval_minutes')
+                ? parseInt(fd.get('reminder_interval_minutes'), 10)
+                : 60,
               close_now: closeNow,
               completion_notes: closeNow ? String(fd.get('completion_notes') || '').trim() : '',
             },
@@ -3062,9 +3754,17 @@
             await uploadEnquiryAudio(created.id, 'enquiry', state.createDraftAudio);
             state.createDraftAudio = [];
           }
-          showToast(t('synced'), 'success');
+          showToast(
+            closeNow && state.user.role === 'sales' ? t('propose_closure_toast') : t('synced'),
+            'success'
+          );
           state.activeTab = 'list';
-          state.filterStatus = closeNow ? 'completed' : 'all';
+          state.filterType = state.createItemType || 'all';
+          state.filterStatus = closeNow
+            ? state.user.role === 'sales'
+              ? 'closure_requested'
+              : 'completed'
+            : 'all';
           state.filterStaff = '';
           await loadAllData();
         } catch (err) {
