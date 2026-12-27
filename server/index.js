@@ -982,8 +982,11 @@ app.post('/api/enquiries', requireAuth, async (req, res) => {
       assignedTo = req.user.id;
       assignedStaff = req.user;
     } else {
+      const allowedRoles = req.user.role === 'owner'
+        ? "role IN ('sales', 'manager')"
+        : "role = 'sales'";
       assignedStaff = get(
-        "SELECT id, name, role, preferred_lang, is_active FROM users WHERE id = ? AND role IN ('sales', 'manager')",
+        `SELECT id, name, role, preferred_lang, is_active FROM users WHERE id = ? AND ${allowedRoles}`,
         [parsedId]
       );
       if (!assignedStaff || !assignedStaff.is_active) {
@@ -1186,13 +1189,21 @@ app.patch('/api/enquiries/:id', requireAuth, requireOwnerOrManager, async (req, 
       updates.push('assigned_to = NULL', 'assigned_at = NULL', 'last_reminder_at = NULL', 'reminder_count = 0');
     } else {
       const nextStaffId = parseInt(req.body.assigned_to, 10);
-      const allowedRoles = existing.item_type === 'enquiry' && !isOwner
-        ? "role = 'sales'"
-        : "role IN ('sales', 'manager')";
-      const staff = get(
-        `SELECT id, name, role, preferred_lang, is_active FROM users WHERE id = ? AND ${allowedRoles}`,
-        [nextStaffId]
-      );
+      let staff = null;
+      if (!isOwner && nextStaffId === req.user.id) {
+        staff = get(
+          "SELECT id, name, role, preferred_lang, is_active FROM users WHERE id = ?",
+          [req.user.id]
+        );
+      } else {
+        const allowedRoles = isOwner
+          ? "role IN ('sales', 'manager')"
+          : "role = 'sales'";
+        staff = get(
+          `SELECT id, name, role, preferred_lang, is_active FROM users WHERE id = ? AND ${allowedRoles}`,
+          [nextStaffId]
+        );
+      }
       if (!staff || !staff.is_active) {
         return res.status(400).json({ error: 'Selected team member is invalid or inactive' });
       }

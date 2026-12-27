@@ -1628,9 +1628,22 @@
         Date.parse(enquiry.snooze_until) > Date.now();
       const isSnoozeRequested = enquiry.snooze_status === 'requested' && enquiry.snooze_until;
 
+      const managerSelfOpt =
+        isManager && !state.staff.some((s) => s.id === state.user.id)
+          ? `<option value="${state.user.id}" ${enquiry.assigned_to === state.user.id ? 'selected' : ''}>${esc(state.user.name)} (${esc(t('manager'))})</option>`
+          : '';
+      const otherAssigneeOpt =
+        isManager &&
+        enquiry.assigned_to &&
+        enquiry.assigned_to !== state.user.id &&
+        !state.staff.some((s) => s.id === enquiry.assigned_to)
+          ? `<option value="${enquiry.assigned_to}" selected disabled>${esc(enquiry.assigned_to_name || 'Assigned Member')}</option>`
+          : '';
       const staffOptions = canManagePipeline
-        ? state.staff
-            .filter((s) => (isEnquiry && !isOwner ? s.role === 'sales' : true) && (s.is_active || s.id === enquiry.assigned_to))
+        ? managerSelfOpt +
+          otherAssigneeOpt +
+          state.staff
+            .filter((s) => (isOwner || s.role === 'sales') && (s.is_active || s.id === enquiry.assigned_to))
             .map(
               (s) =>
                 `<option value="${s.id}" ${s.id === enquiry.assigned_to ? 'selected' : ''}>${esc(s.name)} (${esc(s.role === 'manager' ? t('manager') : t('sales'))})${s.is_active ? '' : ` (${t('inactive')})`}</option>`
@@ -3054,10 +3067,10 @@
   function renderOwnerPipelineTab() {
     const addType = state.filterType !== 'all' ? state.filterType : 'enquiry';
     const staffOpts = state.staff
-      .filter((s) => s.role === 'sales')
+      .filter((s) => (state.user.role === 'owner' ? s.role === 'sales' || s.role === 'manager' : s.role === 'sales'))
       .map(
         (s) =>
-          `<option value="${s.id}" ${state.filterStaff === String(s.id) ? 'selected' : ''}>${esc(s.name)}</option>`
+          `<option value="${s.id}" ${state.filterStaff === String(s.id) ? 'selected' : ''}>${esc(s.name)}${s.role === 'manager' ? ` (${esc(t('manager'))})` : ''}</option>`
       )
       .join('');
 
