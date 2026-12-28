@@ -2481,3 +2481,134 @@ button {
   padding: 6px 9px;
   font-weight: 600;
 }
+
+/* Data Archival */
+.owner-archive-btn {
+  width: 100%;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1.5px solid var(--slate-200);
+  color: var(--plum-800);
+  font-size: 12.5px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  box-shadow: var(--shadow-sm);
+}
+
+.owner-archive-btn:active {
+  transform: scale(0.98);
+}
+
+.mini-pill.due {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.archive-due-banner {
+  border-radius: 12px;
+  padding: 10px 12px;
+  background: var(--plum-50);
+  border: 1px solid var(--plum-200);
+  color: var(--plum-800);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  margin-bottom: 10px;
+}
+
+.archive-due-banner.is-due {
+  background: #fef3c7;
+  border-color: #f5d08a;
+  color: #92400e;
+}
+
+.archive-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.archive-stat {
+  background: var(--plum-50);
+  border-radius: 10px;
+  padding: 8px 4px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.archive-stat-num {
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--plum-800);
+}
+
+.archive-stat-lbl {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--slate-500);
+}
+
+.archive-batch-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.archive-batch-card {
+  background: #fff;
+  border: 1px solid var(--slate-200);
+  border-radius: 12px;
+  padding: 10px;
+}
+
+.archive-batch-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.archive-batch-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--slate-800);
+}
+
+.archive-batch-meta {
+  font-size: 11.5px;
+  color: var(--slate-500);
+  margin-top: 2px;
+  line-height: 1.4;
+}
+
+.archive-verify-box {
+  margin-top: 9px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--slate-200);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.archive-verify-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--slate-700);
+  cursor: pointer;
+}
+
+.archive-verify-check input {
+  margin-top: 2px;
+  accent-color: var(--plum-600);
+}

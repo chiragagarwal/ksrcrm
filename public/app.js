@@ -2479,6 +2479,211 @@
     });
   }
 
+  function formatBytes(bytes) {
+    const b = Number(bytes || 0);
+    if (b < 1024) return `${b} B`;
+    if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+    return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  async function openArchiveSheet() {
+    openSheet(`
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div>
+          <h3 class="sheet-title">Archive Data</h3>
+          <div style="font-size:12px;color:var(--slate-500);">Export closed tasks (.xlsx + media .zip)</div>
+        </div>
+        <button class="sheet-close" data-close-sheet>${ICONS.close}</button>
+      </div>
+      <div style="padding:20px 0;text-align:center;color:var(--slate-500);font-size:13px;">Loading archive status…</div>
+    `);
+
+    let data;
+    try {
+      data = await api('/api/archive/status');
+    } catch (err) {
+      showToast(err.message, 'error');
+      closeSheet();
+      return;
+    }
+
+    const cycleBanner = data.is_due
+      ? `<div class="archive-due-banner is-due">
+           <strong>7-day archive due</strong>
+           <span>${
+             data.last_exported_at
+               ? `Last exported ${data.days_since_last_export} day(s) ago (${esc(formatDateTime(data.last_exported_at))}).`
+               : `${data.closed_count} closed item(s) have not been archived yet.`
+           }</span>
+         </div>`
+      : data.last_exported_at
+      ? `<div class="archive-due-banner">
+           <strong>Last archived ${data.days_since_last_export === 0 ? 'today' : `${data.days_since_last_export} day(s) ago`}</strong>
+           <span>Recommended next archive: ${esc(formatDateTime(data.next_recommended_at))}</span>
+         </div>`
+      : `<div class="archive-due-banner">
+           <strong>No closed tasks to archive</strong>
+           <span>Closed enquiries, misc tasks, and complaints will appear here every 7 days.</span>
+         </div>`;
+
+    const batchesHtml =
+      (data.batches || []).length > 0
+        ? data.batches
+            .map((b) => {
+              const isPurged = b.status === 'purged';
+              return `
+                <div class="archive-batch-card" data-batch-id="${b.id}">
+                  <div class="archive-batch-top">
+                    <div>
+                      <div class="archive-batch-title">Batch #${b.id} • ${esc(formatDateTime(b.created_at))}</div>
+                      <div class="archive-batch-meta">
+                        ${b.item_count} closed task(s) • ${b.media_count} media file(s) • ${esc(formatBytes(b.file_size_bytes))}
+                        ${b.missing_media_count > 0 ? `<br><span style="color:var(--rose-700);font-weight:600;">${b.missing_media_count} file(s) missing on disk</span>` : ''}
+                      </div>
+                    </div>
+                    <span class="status-pill ${isPurged ? 'completed' : 'contacted'}">${isPurged ? 'Cleaned Up' : 'Ready to Verify'}</span>
+                  </div>
+                  ${
+                    isPurged
+                      ? `<div class="field-help" style="margin-top:6px;">Deleted from server on ${esc(formatDateTime(b.purged_at))}${b.purged_by_name ? ` by ${esc(b.purged_by_name)}` : ''}.</div>`
+                      : `<div class="archive-verify-box">
+                           <label class="archive-verify-check">
+                             <input type="checkbox" class="purge-confirm-cb" data-batch-cb="${b.id}" />
+                             <span>I downloaded and verified the Excel &amp; media files offline</span>
+                           </label>
+                           <button type="button" class="btn btn-danger-soft btn-sm btn-block purge-batch-btn" data-purge-batch="${b.id}" disabled>
+                             ${ICONS.trash} Delete ${b.remaining_closed_count} Exported Task(s) &amp; Media from Server
+                           </button>
+                         </div>`
+                  }
+                </div>
+              `;
+            })
+            .join('')
+        : `<div class="field-help" style="text-align:center;padding:8px 0;">No archive exports yet.</div>`;
+
+    openSheet(`
+      <div class="sheet-handle"></div>
+      <div class="sheet-header">
+        <div>
+          <h3 class="sheet-title">Archive Data</h3>
+          <div style="font-size:12px;color:var(--slate-500);">Excel + media zip backup &amp; server cleanup</div>
+        </div>
+        <button class="sheet-close" data-close-sheet>${ICONS.close}</button>
+      </div>
+
+      ${cycleBanner}
+
+      <div class="detail-block archive-summary-card">
+        <div class="archive-stat-grid">
+          <div class="archive-stat">
+            <span class="archive-stat-num">${data.closed_count}</span>
+            <span class="archive-stat-lbl">Closed Tasks</span>
+          </div>
+          <div class="archive-stat">
+            <span class="archive-stat-num">${data.image_count}</span>
+            <span class="archive-stat-lbl">Photos</span>
+          </div>
+          <div class="archive-stat">
+            <span class="archive-stat-num">${data.audio_count}</span>
+            <span class="archive-stat-lbl">Audio Notes</span>
+          </div>
+          <div class="archive-stat">
+            <span class="archive-stat-num">${esc(formatBytes(data.media_bytes))}</span>
+            <span class="archive-stat-lbl">Media Size</span>
+          </div>
+        </div>
+        <button type="button" class="btn btn-primary btn-block" id="archive-export-btn" ${data.closed_count === 0 ? 'disabled' : ''}>
+          ${ICONS.download} Download Archive (.zip)
+        </button>
+        <div class="field-help" style="margin-top:7px;">
+          Contains an Excel workbook (<code>closed_tasks_archive.xlsx</code>) with media filenames mapped to each task, plus organized media folders.
+        </div>
+      </div>
+
+      <div class="detail-block">
+        <div class="detail-label" style="margin-bottom:8px;">Export History &amp; Cleanup</div>
+        <div class="archive-batch-list">${batchesHtml}</div>
+      </div>
+    `);
+
+    const exportBtn = sheetRoot.querySelector('#archive-export-btn');
+    if (exportBtn) {
+      exportBtn.addEventListener('click', async () => {
+        exportBtn.disabled = true;
+        const origHtml = exportBtn.innerHTML;
+        exportBtn.textContent = 'Preparing Excel & Zip…';
+        try {
+          const headers = {};
+          if (state.token) headers['Authorization'] = `Bearer ${state.token}`;
+          const res = await fetch('/api/archive/export', { method: 'POST', headers });
+          if (!res.ok) {
+            let msg = 'Export failed';
+            try {
+              const j = await res.json();
+              if (j && j.error) msg = j.error;
+            } catch {}
+            throw new Error(msg);
+          }
+          const cd = res.headers.get('Content-Disposition') || '';
+          const match = cd.match(/filename="([^"]+)"/i);
+          const filename = match ? match[1] : `ksr-crm-archive-${new Date().toISOString().slice(0, 10)}.zip`;
+          const blob = await res.blob();
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = filename;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 5000);
+          showToast('Archive downloaded. Verify offline before deleting.', 'success');
+          await loadAllData();
+          await openArchiveSheet();
+        } catch (err) {
+          showToast(err.message, 'error');
+          exportBtn.disabled = false;
+          exportBtn.innerHTML = origHtml;
+        }
+      });
+    }
+
+    sheetRoot.querySelectorAll('.purge-confirm-cb').forEach((cb) => {
+      cb.addEventListener('change', () => {
+        const bId = cb.dataset.batchCb;
+        const btn = sheetRoot.querySelector(`.purge-batch-btn[data-purge-batch="${bId}"]`);
+        if (btn) btn.disabled = !cb.checked;
+      });
+    });
+
+    sheetRoot.querySelectorAll('.purge-batch-btn').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const bId = parseInt(btn.dataset.purgeBatch, 10);
+        if (!window.confirm(`Permanently delete the exported closed tasks and media from Batch #${bId} from the server? This cannot be undone.`)) {
+          return;
+        }
+        btn.disabled = true;
+        btn.textContent = 'Deleting from server…';
+        try {
+          const res = await api(`/api/archive/batches/${bId}/purge`, {
+            method: 'POST',
+            body: { confirm_verified: true },
+          });
+          showToast(
+            `Deleted ${res.purged_tasks} task(s) & ${res.purged_media_files} media file(s) from server`,
+            'success'
+          );
+          await loadAllData();
+          await openArchiveSheet();
+        } catch (err) {
+          showToast(err.message, 'error');
+          btn.disabled = false;
+        }
+      });
+    });
+  }
+
   function openSettingsSheet() {
     const isOwner = state.user.role === 'owner';
     const plat = getPlatform();
@@ -2532,7 +2737,10 @@
             <div class="button-row" style="margin-bottom:12px;">
               <button class="btn btn-secondary btn-sm" id="set-run-reminders">${esc(t('check_reminders'))}</button>
               <button class="btn btn-secondary btn-sm" id="set-load-sample">${esc(t('load_sample'))}</button>
-            </div>`
+            </div>
+            <button type="button" class="btn btn-secondary btn-block btn-sm" id="set-open-archive" style="margin-bottom:12px;">
+              ${ICONS.download} Archive Closed Tasks (.zip)
+            </button>`
           : ''
       }
 
@@ -2589,6 +2797,10 @@
         } catch (err) {
           showToast(err.message, 'error');
         }
+      });
+
+      sheetRoot.querySelector('#set-open-archive')?.addEventListener('click', () => {
+        openArchiveSheet();
       });
     }
 
@@ -2933,6 +3145,17 @@
               <span>${esc(t('manage_team'))}</span>
             </button>
           </div>
+          <button type="button" class="owner-archive-btn" data-open-archive>
+            ${ICONS.download}
+            <span>Archive Closed Tasks</span>
+            ${
+              state.meta.archive && state.meta.archive.is_due
+                ? `<span class="mini-pill due">Due</span>`
+                : c.completed > 0
+                ? `<span class="mini-pill">${c.completed}</span>`
+                : ''
+            }
+          </button>
         </div>
       `;
     }
@@ -3540,6 +3763,10 @@
           showToast(err.message, 'error');
         }
       });
+    });
+
+    appEl.querySelectorAll('[data-open-archive]').forEach((btn) => {
+      btn.addEventListener('click', () => openArchiveSheet());
     });
 
     appEl.querySelectorAll('[data-go-back]').forEach((btn) => {

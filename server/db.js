@@ -164,6 +164,21 @@ async function initDb() {
       created_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS archive_batches (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      item_count INTEGER NOT NULL DEFAULT 0,
+      media_count INTEGER NOT NULL DEFAULT 0,
+      missing_media_count INTEGER NOT NULL DEFAULT 0,
+      file_size_bytes INTEGER NOT NULL DEFAULT 0,
+      item_ids_json TEXT NOT NULL DEFAULT '[]',
+      archive_filename TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'exported' CHECK (status IN ('exported', 'purged')),
+      created_at TEXT NOT NULL,
+      purged_at TEXT,
+      purged_by INTEGER REFERENCES users(id) ON DELETE SET NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_enquiries_status ON enquiries(status);
     CREATE INDEX IF NOT EXISTS idx_enquiries_assigned ON enquiries(assigned_to);
     CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, is_read, id DESC);
@@ -171,6 +186,7 @@ async function initDb() {
     CREATE INDEX IF NOT EXISTS idx_call_tokens_expires ON call_tokens(expires_at);
     CREATE INDEX IF NOT EXISTS idx_images_enquiry ON enquiry_images(enquiry_id, category, id ASC);
     CREATE INDEX IF NOT EXISTS idx_audio_enquiry ON enquiry_audio(enquiry_id, category, id ASC);
+    CREATE INDEX IF NOT EXISTS idx_archive_batches_created ON archive_batches(id DESC);
   `);
 
   // Safe migration for existing databases missing item_type / closure_requested / rejection columns

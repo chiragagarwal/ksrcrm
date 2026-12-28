@@ -1,11 +1,14 @@
 require('dotenv').config();
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const multer = require('multer');
+const ExcelJS = require('exceljs');
+const archiver = require('archiver');
 
 const {
   initDb,
@@ -777,6 +780,23 @@ app.get('/api/enquiries/meta', requireAuth, (req, res) => {
     `SELECT DISTINCT product_name FROM enquiries WHERE product_name != '' ORDER BY created_at DESC LIMIT 30`
   ).map((r) => r.product_name);
 
+  let archiveInfo = null;
+  if (req.user.role === 'owner') {
+    const completedCount = Number(counts.completed || 0);
+    const lastBatch = get('SELECT created_at FROM archive_batches ORDER BY id DESC LIMIT 1');
+    const lastExportedAt = lastBatch ? lastBatch.created_at : null;
+    const daysSince = lastExportedAt
+      ? Math.max(0, Math.floor((Date.now() - Date.parse(lastExportedAt)) / (24 * 3600 * 1000)))
+      : null;
+    const archiveDue = completedCount > 0 && (lastExportedAt === null || daysSince >= 7);
+    archiveInfo = {
+      closed_count: completedCount,
+      last_exported_at: lastExportedAt,
+      days_since_last_export: daysSince,
+      is_due: archiveDue,
+    };
+  }
+
   res.json({
     counts: {
       total: Number(counts.total || 0),
@@ -798,6 +818,7 @@ app.get('/api/enquiries/meta', requireAuth, (req, res) => {
     },
     products,
     reminder_interval_minutes,
+    ...(archiveInfo ? { archive: archiveInfo } : {}),
   });
 });
 
@@ -2167,6 +2188,568 @@ app.post('/api/push/test', requireAuth, async (req, res) => {
     requireInteraction: false,
   });
   res.json({ ok: true, ...result });
+});
+
+// ---------------------------------------------------------------------------
+// Data Archival (Owner Only): Export Closed Tasks (.xlsx + media) as .zip,
+// and purge verified exported batches from persistent storage
+// ---------------------------------------------------------------------------
+
+const ARCHIVE_CYCLE_DAYS = 7;
+
+function formatIstForExport(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  try {
+    return new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    }).format(d) + ' IST';
+  } catch {
+    return d.toISOString();
+  }
+}
+
+function sanitizeZipSegment(name, fallback = 'file') {
+  const cleaned = String(name || fallback)
+    .replace(/[^a-zA-Z0-9._-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 80);
+  return cleaned || fallback;
+}
+
+function buildArchiveMediaZipPath(taskId, mediaKind, category, index, originalName, fallbackFilename) {
+  const idx = String(index + 1).padStart(2, '0');
+  const extFromStored = path.extname(String(fallbackFilename || ''));
+  const rawName = originalName ? path.basename(originalName) : fallbackFilename;
+  let safeName = sanitizeZipSegment(rawName, `${mediaKind}_${idx}`);
+  if (extFromStored && !path.extname(safeName)) {
+    safeName += extFromStored;
+  }
+  const safeCategory = ['enquiry', 'completion', 'rejection'].includes(category) ? category : 'enquiry';
+  return `media/task_${taskId}/${mediaKind}/${safeCategory}/${idx}_${safeName}`;
+}
+
+function computeArchiveStats() {
+  const closedRows = all("SELECT id FROM enquiries WHERE status = 'completed' ORDER BY id ASC");
+  const closedIds = closedRows.map((r) => r.id);
+  let imageCount = 0;
+  let audioCount = 0;
+  let mediaBytes = 0;
+
+  if (closedIds.length > 0) {
+    const placeholders = closedIds.map(() => '?').join(',');
+    const imgStats = get(
+      `SELECT COUNT(*) AS cnt, COALESCE(SUM(size_bytes), 0) AS bytes FROM enquiry_images WHERE enquiry_id IN (${placeholders})`,
+      closedIds
+    );
+    const audStats = get(
+      `SELECT COUNT(*) AS cnt, COALESCE(SUM(size_bytes), 0) AS bytes FROM enquiry_audio WHERE enquiry_id IN (${placeholders})`,
+      closedIds
+    );
+    imageCount = Number(imgStats?.cnt || 0);
+    audioCount = Number(audStats?.cnt || 0);
+    mediaBytes = Number(imgStats?.bytes || 0) + Number(audStats?.bytes || 0);
+  }
+
+  const lastBatch = get('SELECT id, created_at, status FROM archive_batches ORDER BY id DESC LIMIT 1');
+  const lastExportedAt = lastBatch ? lastBatch.created_at : null;
+  const daysSinceLast = lastExportedAt
+    ? Math.max(0, Math.floor((Date.now() - Date.parse(lastExportedAt)) / (24 * 3600 * 1000)))
+    : null;
+  const nextRecommendedAt = lastExportedAt
+    ? new Date(Date.parse(lastExportedAt) + ARCHIVE_CYCLE_DAYS * 24 * 3600 * 1000).toISOString()
+    : null;
+  const isDue = closedIds.length > 0 && (lastExportedAt === null || daysSinceLast >= ARCHIVE_CYCLE_DAYS);
+
+  return {
+    closed_count: closedIds.length,
+    image_count: imageCount,
+    audio_count: audioCount,
+    media_count: imageCount + audioCount,
+    media_bytes: mediaBytes,
+    cycle_days: ARCHIVE_CYCLE_DAYS,
+    last_exported_at: lastExportedAt,
+    days_since_last_export: daysSinceLast,
+    next_recommended_at: nextRecommendedAt,
+    is_due: isDue,
+  };
+}
+
+app.get('/api/archive/status', requireAuth, requireOwner, (req, res) => {
+  const stats = computeArchiveStats();
+  const batchRows = all(
+    `SELECT b.*,
+            creator.name AS created_by_name,
+            purger.name AS purged_by_name
+     FROM archive_batches b
+     LEFT JOIN users creator ON creator.id = b.created_by
+     LEFT JOIN users purger ON purger.id = b.purged_by
+     ORDER BY b.id DESC
+     LIMIT 20`
+  );
+
+  const batches = batchRows.map((b) => {
+    let itemIds = [];
+    try {
+      const parsed = JSON.parse(b.item_ids_json || '[]');
+      if (Array.isArray(parsed)) itemIds = parsed.map((n) => parseInt(n, 10)).filter((n) => !Number.isNaN(n));
+    } catch {}
+
+    let remainingClosedCount = 0;
+    if (b.status === 'exported' && itemIds.length > 0) {
+      const placeholders = itemIds.map(() => '?').join(',');
+      const row = get(
+        `SELECT COUNT(*) AS cnt FROM enquiries WHERE status = 'completed' AND id IN (${placeholders})`,
+        itemIds
+      );
+      remainingClosedCount = Number(row?.cnt || 0);
+    }
+
+    return {
+      id: b.id,
+      item_count: Number(b.item_count || 0),
+      media_count: Number(b.media_count || 0),
+      missing_media_count: Number(b.missing_media_count || 0),
+      file_size_bytes: Number(b.file_size_bytes || 0),
+      archive_filename: b.archive_filename,
+      status: b.status,
+      remaining_closed_count: remainingClosedCount,
+      created_at: b.created_at,
+      created_by_name: b.created_by_name || null,
+      purged_at: b.purged_at,
+      purged_by_name: b.purged_by_name || null,
+    };
+  });
+
+  res.json({ ...stats, batches });
+});
+
+app.post('/api/archive/export', requireAuth, requireOwner, async (req, res) => {
+  const closedTasks = all(
+    `${ENQUIRY_SELECT} WHERE e.status = 'completed' ORDER BY e.completed_at ASC, e.id ASC`
+  );
+
+  if (closedTasks.length === 0) {
+    return res.status(400).json({ error: 'No closed tasks are available to archive right now' });
+  }
+
+  const taskIds = closedTasks.map((t) => t.id);
+  const placeholders = taskIds.map(() => '?').join(',');
+
+  const allImages = all(
+    `SELECT img.*, u.name AS uploaded_by_name
+     FROM enquiry_images img
+     LEFT JOIN users u ON u.id = img.uploaded_by
+     WHERE img.enquiry_id IN (${placeholders})
+     ORDER BY img.enquiry_id ASC, img.category ASC, img.id ASC`,
+    taskIds
+  );
+  const allAudio = all(
+    `SELECT aud.*, u.name AS uploaded_by_name
+     FROM enquiry_audio aud
+     LEFT JOIN users u ON u.id = aud.uploaded_by
+     WHERE aud.enquiry_id IN (${placeholders})
+     ORDER BY aud.enquiry_id ASC, aud.category ASC, aud.id ASC`,
+    taskIds
+  );
+
+  const imagesByTask = new Map();
+  for (const img of allImages) {
+    if (!imagesByTask.has(img.enquiry_id)) imagesByTask.set(img.enquiry_id, []);
+    imagesByTask.get(img.enquiry_id).push(img);
+  }
+  const audioByTask = new Map();
+  for (const aud of allAudio) {
+    if (!audioByTask.has(aud.enquiry_id)) audioByTask.set(aud.enquiry_id, []);
+    audioByTask.get(aud.enquiry_id).push(aud);
+  }
+
+  const createdAt = nowIso();
+  const dateStamp = createdAt.slice(0, 10);
+  const excelFileName = `closed_tasks_archive_${dateStamp}.xlsx`;
+  const tmpZipPath = path.join(os.tmpdir(), `ksr-archive-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.zip`);
+
+  try {
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = 'KSR CRM';
+    workbook.created = new Date(createdAt);
+
+    // Sheet 1: Closed Tasks
+    const tasksSheet = workbook.addWorksheet('Closed Tasks', {
+      views: [{ state: 'frozen', ySplit: 1 }],
+    });
+
+    tasksSheet.columns = [
+      { header: 'ID', key: 'id', width: 8 },
+      { header: 'Type', key: 'item_type', width: 14 },
+      { header: 'Category', key: 'complaint_category', width: 14 },
+      { header: 'Status', key: 'status', width: 12 },
+      { header: 'Starred', key: 'is_starred', width: 9 },
+      { header: 'Title', key: 'title', width: 24 },
+      { header: 'Customer Name', key: 'customer_name', width: 22 },
+      { header: 'Customer Phone', key: 'customer_phone', width: 18 },
+      { header: 'Product Name', key: 'product_name', width: 22 },
+      { header: 'Description', key: 'description', width: 34 },
+      { header: 'Assigned To', key: 'assigned_to_name', width: 18 },
+      { header: 'Created By', key: 'created_by_name', width: 18 },
+      { header: 'Created At (IST)', key: 'created_at', width: 22 },
+      { header: 'Assigned At (IST)', key: 'assigned_at', width: 22 },
+      { header: 'Call Count', key: 'call_count', width: 11 },
+      { header: 'Last Called At (IST)', key: 'last_called_at', width: 22 },
+      { header: 'Completed By', key: 'completed_by_name', width: 18 },
+      { header: 'Completed At (IST)', key: 'completed_at', width: 22 },
+      { header: 'Completion Notes', key: 'completion_notes', width: 34 },
+      { header: 'Closure Proposed By', key: 'closure_requested_by_name', width: 18 },
+      { header: 'Closure Proposed At (IST)', key: 'closure_requested_at', width: 22 },
+      { header: 'Rejected By', key: 'rejected_by_name', width: 18 },
+      { header: 'Rejected At (IST)', key: 'rejected_at', width: 22 },
+      { header: 'Rejection Notes', key: 'rejection_notes', width: 28 },
+      { header: 'Reminder Freq (min)', key: 'reminder_interval_minutes', width: 16 },
+      { header: 'Snooze Until (IST)', key: 'snooze_until', width: 22 },
+      { header: 'Snooze Reason', key: 'snooze_reason', width: 24 },
+      { header: 'Enquiry Images', key: 'enquiry_images', width: 38 },
+      { header: 'Completion Images', key: 'completion_images', width: 38 },
+      { header: 'Rejection Images', key: 'rejection_images', width: 38 },
+      { header: 'Enquiry Audio', key: 'enquiry_audio', width: 38 },
+      { header: 'Completion Audio', key: 'completion_audio', width: 38 },
+      { header: 'Rejection Audio', key: 'rejection_audio', width: 38 },
+      { header: 'Total Media Files', key: 'total_media', width: 14 },
+      { header: 'Media Folder', key: 'media_folder', width: 22 },
+    ];
+
+    const headerRow = tasksSheet.getRow(1);
+    headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
+    headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF7F3F5D' } };
+    headerRow.alignment = { vertical: 'middle', horizontal: 'left', wrapText: true };
+    headerRow.height = 24;
+
+    // Sheet 2: Media Index
+    const mediaSheet = workbook.addWorksheet('Media Index', {
+      views: [{ state: 'frozen', ySplit: 1 }],
+    });
+    mediaSheet.columns = [
+      { header: 'Task ID', key: 'task_id', width: 10 },
+      { header: 'Item Type', key: 'item_type', width: 13 },
+      { header: 'Task Title / Customer', key: 'display_name', width: 24 },
+      { header: 'Media Type', key: 'media_type', width: 12 },
+      { header: 'Category', key: 'category', width: 14 },
+      { header: 'Original Filename', key: 'original_name', width: 28 },
+      { header: 'Zip File Path', key: 'zip_path', width: 46 },
+      { header: 'Size (KB)', key: 'size_kb', width: 12 },
+      { header: 'Uploaded By', key: 'uploaded_by', width: 18 },
+      { header: 'Uploaded At (IST)', key: 'uploaded_at', width: 22 },
+      { header: 'Status in Zip', key: 'status', width: 16 },
+    ];
+    const mHeader = mediaSheet.getRow(1);
+    mHeader.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
+    mHeader.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF7F3F5D' } };
+    mHeader.alignment = { vertical: 'middle', horizontal: 'left' };
+    mHeader.height = 22;
+
+    const filesToZip = [];
+    let totalMediaIncluded = 0;
+    let missingMediaCount = 0;
+    let totalEnquiries = 0;
+    let totalMiscTasks = 0;
+    let totalComplaints = 0;
+    let totalImagesCount = 0;
+    let totalAudioCount = 0;
+
+    for (const row of closedTasks) {
+      if (row.item_type === 'task') totalMiscTasks += 1;
+      else if (row.item_type === 'complaint') totalComplaints += 1;
+      else totalEnquiries += 1;
+
+      const tImgs = imagesByTask.get(row.id) || [];
+      const tAuds = audioByTask.get(row.id) || [];
+      const imgPathsByCat = { enquiry: [], completion: [], rejection: [] };
+      const audPathsByCat = { enquiry: [], completion: [], rejection: [] };
+
+      const catImgIdx = { enquiry: 0, completion: 0, rejection: 0 };
+      for (const img of tImgs) {
+        const cat = ['enquiry', 'completion', 'rejection'].includes(img.category) ? img.category : 'enquiry';
+        const zipPath = buildArchiveMediaZipPath(row.id, 'images', cat, catImgIdx[cat], img.original_name, img.filename);
+        catImgIdx[cat] += 1;
+        imgPathsByCat[cat].push(zipPath);
+
+        const safeName = path.basename(img.filename || '');
+        const fullPath = safeName ? path.join(UPLOADS_DIR, safeName) : '';
+        const exists = Boolean(fullPath && fs.existsSync(fullPath));
+        if (exists) {
+          filesToZip.push({ fullPath, zipPath });
+          totalMediaIncluded += 1;
+          totalImagesCount += 1;
+        } else {
+          missingMediaCount += 1;
+        }
+
+        mediaSheet.addRow({
+          task_id: row.id,
+          item_type: itemTypeLabelEn(row.item_type),
+          display_name: itemDisplayName(row),
+          media_type: 'Image',
+          category: cat,
+          original_name: img.original_name || img.filename,
+          zip_path: zipPath,
+          size_kb: Math.round((Number(img.size_bytes || 0) / 1024) * 10) / 10,
+          uploaded_by: img.uploaded_by_name || '',
+          uploaded_at: formatIstForExport(img.created_at),
+          status: exists ? 'Included' : 'Missing on disk',
+        });
+      }
+
+      const catAudIdx = { enquiry: 0, completion: 0, rejection: 0 };
+      for (const aud of tAuds) {
+        const cat = ['enquiry', 'completion', 'rejection'].includes(aud.category) ? aud.category : 'enquiry';
+        const zipPath = buildArchiveMediaZipPath(row.id, 'audio', cat, catAudIdx[cat], aud.original_name, aud.filename);
+        catAudIdx[cat] += 1;
+        audPathsByCat[cat].push(zipPath);
+
+        const safeName = path.basename(aud.filename || '');
+        const fullPath = safeName ? path.join(UPLOADS_DIR, safeName) : '';
+        const exists = Boolean(fullPath && fs.existsSync(fullPath));
+        if (exists) {
+          filesToZip.push({ fullPath, zipPath });
+          totalMediaIncluded += 1;
+          totalAudioCount += 1;
+        } else {
+          missingMediaCount += 1;
+        }
+
+        mediaSheet.addRow({
+          task_id: row.id,
+          item_type: itemTypeLabelEn(row.item_type),
+          display_name: itemDisplayName(row),
+          media_type: 'Audio',
+          category: cat,
+          original_name: aud.original_name || aud.filename,
+          zip_path: zipPath,
+          size_kb: Math.round((Number(aud.size_bytes || 0) / 1024) * 10) / 10,
+          uploaded_by: aud.uploaded_by_name || '',
+          uploaded_at: formatIstForExport(aud.created_at),
+          status: exists ? 'Included' : 'Missing on disk',
+        });
+      }
+
+      const totalMediaForTask = tImgs.length + tAuds.length;
+      const addedRow = tasksSheet.addRow({
+        id: row.id,
+        item_type: itemTypeLabelEn(row.item_type),
+        complaint_category: row.complaint_category || '',
+        status: row.status,
+        is_starred: row.is_starred ? 'Yes' : 'No',
+        title: row.title || '',
+        customer_name: row.customer_name || '',
+        customer_phone: row.customer_phone || '',
+        product_name: row.product_name || '',
+        description: row.description || '',
+        assigned_to_name: row.assigned_to_name || '',
+        created_by_name: row.created_by_name || '',
+        created_at: formatIstForExport(row.created_at),
+        assigned_at: formatIstForExport(row.assigned_at),
+        call_count: Number(row.call_count || 0),
+        last_called_at: formatIstForExport(row.last_called_at),
+        completed_by_name: row.completed_by_name || '',
+        completed_at: formatIstForExport(row.completed_at),
+        completion_notes: row.completion_notes || '',
+        closure_requested_by_name: row.closure_requested_by_name || '',
+        closure_requested_at: formatIstForExport(row.closure_requested_at),
+        rejected_by_name: row.rejected_by_name || '',
+        rejected_at: formatIstForExport(row.rejected_at),
+        rejection_notes: row.rejection_notes || '',
+        reminder_interval_minutes: row.reminder_interval_minutes || '',
+        snooze_until: formatIstForExport(row.snooze_until),
+        snooze_reason: row.snooze_reason || '',
+        enquiry_images: imgPathsByCat.enquiry.join('\n'),
+        completion_images: imgPathsByCat.completion.join('\n'),
+        rejection_images: imgPathsByCat.rejection.join('\n'),
+        enquiry_audio: audPathsByCat.enquiry.join('\n'),
+        completion_audio: audPathsByCat.completion.join('\n'),
+        rejection_audio: audPathsByCat.rejection.join('\n'),
+        total_media: totalMediaForTask,
+        media_folder: totalMediaForTask > 0 ? `media/task_${row.id}/` : '',
+      });
+      addedRow.alignment = { vertical: 'top', wrapText: true };
+    }
+
+    tasksSheet.autoFilter = { from: 'A1', to: 'AI1' };
+    mediaSheet.autoFilter = { from: 'A1', to: 'K1' };
+
+    // Sheet 3: Archive Summary
+    const summarySheet = workbook.addWorksheet('Summary');
+    summarySheet.columns = [
+      { header: 'Metric', key: 'metric', width: 32 },
+      { header: 'Value', key: 'value', width: 36 },
+    ];
+    const sHeader = summarySheet.getRow(1);
+    sHeader.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
+    sHeader.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF7F3F5D' } };
+    summarySheet.addRows([
+      { metric: 'Exported At (IST)', value: formatIstForExport(createdAt) },
+      { metric: 'Exported By', value: req.user.name },
+      { metric: 'Total Closed Tasks', value: closedTasks.length },
+      { metric: '  - Enquiries', value: totalEnquiries },
+      { metric: '  - Misc Tasks', value: totalMiscTasks },
+      { metric: '  - Complaints', value: totalComplaints },
+      { metric: 'Images Included in Zip', value: totalImagesCount },
+      { metric: 'Audio Recordings Included in Zip', value: totalAudioCount },
+      { metric: 'Total Media Included in Zip', value: totalMediaIncluded },
+      { metric: 'Missing Media Files on Disk', value: missingMediaCount },
+      { metric: 'Excel Workbook Filename', value: excelFileName },
+      { metric: 'Recommended Archive Cycle', value: `Every ${ARCHIVE_CYCLE_DAYS} days` },
+    ]);
+
+    const excelBuffer = Buffer.from(await workbook.xlsx.writeBuffer());
+
+    // Build zip to temp file to keep RAM low and compute exact file size
+    await new Promise((resolve, reject) => {
+      const output = fs.createWriteStream(tmpZipPath);
+      const archive = archiver('zip', { zlib: { level: 6 } });
+
+      output.on('close', resolve);
+      output.on('error', reject);
+      archive.on('error', reject);
+
+      archive.pipe(output);
+      archive.append(excelBuffer, { name: excelFileName });
+      for (const f of filesToZip) {
+        archive.file(f.fullPath, { name: f.zipPath });
+      }
+      archive.finalize();
+    });
+
+    const stat = fs.statSync(tmpZipPath);
+    const provisionalName = `ksr-crm-archive-${dateStamp}.zip`;
+    const batchRes = run(
+      `INSERT INTO archive_batches (
+         created_by, item_count, media_count, missing_media_count, file_size_bytes,
+         item_ids_json, archive_filename, status, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, 'exported', ?)`,
+      [
+        req.user.id,
+        closedTasks.length,
+        totalMediaIncluded,
+        missingMediaCount,
+        stat.size,
+        JSON.stringify(taskIds),
+        provisionalName,
+        createdAt,
+      ]
+    );
+    const batchId = batchRes.lastInsertRowid;
+    const finalZipName = `ksr-crm-archive-${dateStamp}-batch-${batchId}.zip`;
+    run('UPDATE archive_batches SET archive_filename = ? WHERE id = ?', [finalZipName, batchId]);
+
+    const cleanup = () => {
+      fs.unlink(tmpZipPath, () => {});
+    };
+
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${finalZipName}"`);
+    res.setHeader('Content-Length', String(stat.size));
+    res.setHeader('X-Archive-Batch-Id', String(batchId));
+    res.setHeader('Cache-Control', 'no-store');
+
+    const stream = fs.createReadStream(tmpZipPath);
+    stream.on('error', (err) => {
+      cleanup();
+      if (!res.headersSent) res.status(500).json({ error: 'Failed to stream archive file' });
+      else res.destroy(err);
+    });
+    res.on('finish', cleanup);
+    res.on('close', cleanup);
+    stream.pipe(res);
+  } catch (err) {
+    fs.unlink(tmpZipPath, () => {});
+    console.error('[archive/export]', err);
+    return res.status(500).json({ error: 'Failed to generate archive export' });
+  }
+});
+
+app.post('/api/archive/batches/:id/purge', requireAuth, requireOwner, (req, res) => {
+  const batchId = parseInt(req.params.id, 10);
+  if (!req.body || req.body.confirm_verified !== true) {
+    return res.status(400).json({
+      error: 'Please confirm that you have verified the exported Excel and media files offline first',
+    });
+  }
+
+  const batch = get('SELECT * FROM archive_batches WHERE id = ?', [batchId]);
+  if (!batch) {
+    return res.status(404).json({ error: 'Archive batch not found' });
+  }
+  if (batch.status === 'purged') {
+    return res.status(409).json({ error: 'This archive batch has already been purged' });
+  }
+
+  let itemIds = [];
+  try {
+    const parsed = JSON.parse(batch.item_ids_json || '[]');
+    if (Array.isArray(parsed)) {
+      itemIds = parsed.map((n) => parseInt(n, 10)).filter((n) => !Number.isNaN(n));
+    }
+  } catch {
+    itemIds = [];
+  }
+
+  let purgedTasks = 0;
+  let filesToUnlink = [];
+
+  if (itemIds.length > 0) {
+    const placeholders = itemIds.map(() => '?').join(',');
+    // Safety guard: only delete items that are STILL closed ('completed')
+    const validRows = all(
+      `SELECT id FROM enquiries WHERE status = 'completed' AND id IN (${placeholders})`,
+      itemIds
+    );
+    const validIds = validRows.map((r) => r.id);
+
+    if (validIds.length > 0) {
+      const vPlaceholders = validIds.map(() => '?').join(',');
+      const imgs = all(
+        `SELECT filename FROM enquiry_images WHERE enquiry_id IN (${vPlaceholders})`,
+        validIds
+      );
+      const auds = all(
+        `SELECT filename FROM enquiry_audio WHERE enquiry_id IN (${vPlaceholders})`,
+        validIds
+      );
+      filesToUnlink = [
+        ...imgs.map((i) => i.filename),
+        ...auds.map((a) => a.filename),
+      ];
+
+      transaction(() => {
+        run(`DELETE FROM enquiries WHERE status = 'completed' AND id IN (${vPlaceholders})`, validIds);
+      });
+      purgedTasks = validIds.length;
+    }
+  }
+
+  for (const fname of filesToUnlink) {
+    safeUnlinkUpload(fname);
+  }
+
+  const purgedAt = nowIso();
+  run(
+    "UPDATE archive_batches SET status = 'purged', purged_at = ?, purged_by = ? WHERE id = ?",
+    [purgedAt, req.user.id, batchId]
+  );
+
+  res.json({
+    ok: true,
+    batch_id: batchId,
+    purged_tasks: purgedTasks,
+    purged_media_files: filesToUnlink.length,
+    purged_at: purgedAt,
+  });
 });
 
 // ---------------------------------------------------------------------------
