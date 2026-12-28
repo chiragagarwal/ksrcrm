@@ -3,7 +3,9 @@ const path = require('path');
 const crypto = require('crypto');
 const initSqlJs = require('sql.js');
 
-const DATA_DIR = path.join(__dirname, '..', 'data');
+const DATA_DIR = process.env.DATA_DIR
+  ? path.resolve(process.env.DATA_DIR)
+  : path.join(__dirname, '..', 'data');
 const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 const DB_PATH = path.join(DATA_DIR, 'ksr-crm.sqlite');
 
@@ -499,6 +501,7 @@ module.exports = {
   getSetting,
   setSetting,
   getPublicSettings,
+  DATA_DIR,
   DB_PATH,
   UPLOADS_DIR,
 };

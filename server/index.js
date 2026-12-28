@@ -16,6 +16,8 @@ const {
   getSetting,
   setSetting,
   getPublicSettings,
+  DATA_DIR,
+  DB_PATH,
   UPLOADS_DIR,
 } = require('./db');
 const {
@@ -2217,6 +2219,7 @@ async function start() {
 
   const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`KSR CRM running at http://localhost:${PORT}`);
+    console.log(`Storage: DB=${DB_PATH} | uploads=${UPLOADS_DIR}`);
   });
 
   const shutdown = () => {

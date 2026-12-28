@@ -19,6 +19,12 @@ primary_region = 'iad'
 HOST = "0.0.0.0"
 HOSTNAME = "0.0.0.0"
 PORT = "8080"
+DATA_DIR = "/data"
+
+[[mounts]]
+  source = "ksr_crm_data"
+  destination = "/data"
+  initial_size = "1gb"
 
 [[vm]]
   memory = '256mb'
