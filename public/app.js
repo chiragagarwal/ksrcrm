@@ -2486,6 +2486,11 @@
     return `${(b / (1024 * 1024)).toFixed(2)} MB`;
   }
 
+  function formatGb(bytes) {
+    const b = Number(bytes || 0);
+    return `${(b / (1024 * 1024 * 1024)).toFixed(3)} GB`;
+  }
+
   async function openArchiveSheet() {
     openSheet(`
       <div class="sheet-handle"></div>
@@ -2590,8 +2595,8 @@
             <span class="archive-stat-lbl">Audio Notes</span>
           </div>
           <div class="archive-stat">
-            <span class="archive-stat-num">${esc(formatBytes(data.media_bytes))}</span>
-            <span class="archive-stat-lbl">Media Size</span>
+            <span class="archive-stat-num">${esc(formatGb(data.total_bytes != null ? data.total_bytes : data.media_bytes))}</span>
+            <span class="archive-stat-lbl">Total Size</span>
           </div>
         </div>
         <button type="button" class="btn btn-primary btn-block" id="archive-export-btn" ${data.closed_count === 0 ? 'disabled' : ''}>
@@ -3113,6 +3118,17 @@
     // Requirement #8: Ultra-clean Owner Dashboard
     // ONLY: big + button, small pending pipeline buttons per type, and small Manage Team button!
     if (isOwner) {
+      const teamCount =
+        typeof state.meta.team_count === 'number'
+          ? state.meta.team_count
+          : state.staff.filter((s) => s.is_active && (s.role === 'sales' || s.role === 'manager')).length;
+      const archiveBytes = state.meta.archive
+        ? state.meta.archive.total_bytes != null
+          ? state.meta.archive.total_bytes
+          : state.meta.archive.media_bytes || 0
+        : 0;
+      const archiveDue = Boolean(state.meta.archive && state.meta.archive.is_due);
+
       return `
         <div class="owner-dash-wrap">
           <button type="button" class="owner-big-plus-btn" data-goto-tab="create">
@@ -3133,29 +3149,19 @@
               <span class="owner-small-count">${c.pending_complaints || 0}</span>
               <span class="owner-small-label">${esc(t('tile_complaints'))}</span>
             </button>
-          </div>
-
-          <div class="owner-secondary-row">
-            <button type="button" class="owner-team-btn" data-open-list="pending_actions">
-              <span>${esc(t('pending_actions'))}</span>
-              ${(c.pending_actions || 0) > 0 ? `<span class="mini-pill">${c.pending_actions}</span>` : ''}
+            <button type="button" class="owner-small-btn" data-open-list="pending_actions">
+              <span class="owner-small-count">${c.pending_actions || 0}</span>
+              <span class="owner-small-label">${esc(t('pending_actions'))}</span>
             </button>
-            <button type="button" class="owner-team-btn" data-goto-tab="team">
-              ${ICONS.users}
-              <span>${esc(t('manage_team'))}</span>
+            <button type="button" class="owner-small-btn" data-goto-tab="team">
+              <span class="owner-small-count">${teamCount}</span>
+              <span class="owner-small-label">${esc(t('manage_team'))}</span>
+            </button>
+            <button type="button" class="owner-small-btn${archiveDue ? ' is-due' : ''}" data-open-archive>
+              <span class="owner-small-count size-gb">${esc(formatGb(archiveBytes))}</span>
+              <span class="owner-small-label">Archive Closed Tasks</span>
             </button>
           </div>
-          <button type="button" class="owner-archive-btn" data-open-archive>
-            ${ICONS.download}
-            <span>Archive Closed Tasks</span>
-            ${
-              state.meta.archive && state.meta.archive.is_due
-                ? `<span class="mini-pill due">Due</span>`
-                : c.completed > 0
-                ? `<span class="mini-pill">${c.completed}</span>`
-                : ''
-            }
-          </button>
         </div>
       `;
     }

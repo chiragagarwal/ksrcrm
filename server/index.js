@@ -781,19 +781,20 @@ app.get('/api/enquiries/meta', requireAuth, (req, res) => {
   ).map((r) => r.product_name);
 
   let archiveInfo = null;
+  let teamCount = null;
   if (req.user.role === 'owner') {
-    const completedCount = Number(counts.completed || 0);
-    const lastBatch = get('SELECT created_at FROM archive_batches ORDER BY id DESC LIMIT 1');
-    const lastExportedAt = lastBatch ? lastBatch.created_at : null;
-    const daysSince = lastExportedAt
-      ? Math.max(0, Math.floor((Date.now() - Date.parse(lastExportedAt)) / (24 * 3600 * 1000)))
-      : null;
-    const archiveDue = completedCount > 0 && (lastExportedAt === null || daysSince >= 7);
+    const teamRow = get("SELECT COUNT(*) AS cnt FROM users WHERE role IN ('sales', 'manager') AND is_active = 1");
+    teamCount = Number(teamRow?.cnt || 0);
+    const stats = computeArchiveStats();
     archiveInfo = {
-      closed_count: completedCount,
-      last_exported_at: lastExportedAt,
-      days_since_last_export: daysSince,
-      is_due: archiveDue,
+      closed_count: stats.closed_count,
+      media_bytes: stats.media_bytes,
+      data_bytes: stats.data_bytes,
+      total_bytes: stats.total_bytes,
+      total_gb: stats.total_gb,
+      last_exported_at: stats.last_exported_at,
+      days_since_last_export: stats.days_since_last_export,
+      is_due: stats.is_due,
     };
   }
 
@@ -818,7 +819,7 @@ app.get('/api/enquiries/meta', requireAuth, (req, res) => {
     },
     products,
     reminder_interval_minutes,
-    ...(archiveInfo ? { archive: archiveInfo } : {}),
+    ...(archiveInfo ? { archive: archiveInfo, team_count: teamCount } : {}),
   });
 });
 
@@ -2237,11 +2238,16 @@ function buildArchiveMediaZipPath(taskId, mediaKind, category, index, originalNa
 }
 
 function computeArchiveStats() {
-  const closedRows = all("SELECT id FROM enquiries WHERE status = 'completed' ORDER BY id ASC");
+  const closedRows = all("SELECT * FROM enquiries WHERE status = 'completed' ORDER BY id ASC");
   const closedIds = closedRows.map((r) => r.id);
   let imageCount = 0;
   let audioCount = 0;
   let mediaBytes = 0;
+  let dataBytes = 0;
+
+  for (const r of closedRows) {
+    dataBytes += Buffer.byteLength(JSON.stringify(r), 'utf8');
+  }
 
   if (closedIds.length > 0) {
     const placeholders = closedIds.map(() => '?').join(',');
@@ -2257,6 +2263,9 @@ function computeArchiveStats() {
     audioCount = Number(audStats?.cnt || 0);
     mediaBytes = Number(imgStats?.bytes || 0) + Number(audStats?.bytes || 0);
   }
+
+  const totalBytes = mediaBytes + dataBytes;
+  const totalGb = (totalBytes / (1024 * 1024 * 1024)).toFixed(3);
 
   const lastBatch = get('SELECT id, created_at, status FROM archive_batches ORDER BY id DESC LIMIT 1');
   const lastExportedAt = lastBatch ? lastBatch.created_at : null;
@@ -2274,6 +2283,9 @@ function computeArchiveStats() {
     audio_count: audioCount,
     media_count: imageCount + audioCount,
     media_bytes: mediaBytes,
+    data_bytes: dataBytes,
+    total_bytes: totalBytes,
+    total_gb: totalGb,
     cycle_days: ARCHIVE_CYCLE_DAYS,
     last_exported_at: lastExportedAt,
     days_since_last_export: daysSinceLast,

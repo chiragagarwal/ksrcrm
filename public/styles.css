@@ -2319,13 +2319,20 @@ button {
   border: 1px solid var(--slate-200);
   border-radius: 16px;
   padding: 12px 6px;
+  min-height: 78px;
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   gap: 4px;
   text-align: center;
   box-shadow: none;
   transition: transform 0.12s ease, background 0.15s ease;
+}
+
+.owner-small-btn.is-due {
+  border-color: #f5d08a;
+  background: #fffbeb;
 }
 
 .owner-small-btn:active {
@@ -2339,6 +2346,11 @@ button {
   line-height: 1.1;
   color: var(--plum-900);
   font-variant-numeric: tabular-nums;
+}
+
+.owner-small-count.size-gb {
+  font-size: 14px;
+  white-space: nowrap;
 }
 
 .owner-small-label {
