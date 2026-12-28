@@ -791,6 +791,7 @@ app.get('/api/enquiries/meta', requireAuth, (req, res) => {
       media_bytes: stats.media_bytes,
       data_bytes: stats.data_bytes,
       total_bytes: stats.total_bytes,
+      total_size_label: stats.total_size_label,
       total_gb: stats.total_gb,
       last_exported_at: stats.last_exported_at,
       days_since_last_export: stats.days_since_last_export,
@@ -1344,6 +1345,15 @@ app.post(
       });
     }
 
+    const incomingBytes = files.reduce((sum, f) => sum + Number(f.size || 0), 0);
+    const currentTaskSize = computeTasksSizeBreakdown([enquiryId]);
+    if (currentTaskSize.totalBytes + incomingBytes > MAX_TASK_DATA_BYTES) {
+      cleanupFiles();
+      return res.status(413).json({
+        error: `This task exceeds the 200 MB storage limit (current: ${formatWholeSizeServer(currentTaskSize.totalBytes)}, upload: ${formatWholeSizeServer(incomingBytes)}). Delete some existing media before uploading more.`,
+      });
+    }
+
     const createdAt = nowIso();
     const saved = [];
     for (const file of files) {
@@ -1479,6 +1489,15 @@ app.post(
       cleanupFiles();
       return res.status(400).json({
         error: `Maximum ${MAX_AUDIO_PER_CATEGORY} voice notes allowed per section (currently ${existingCount}).`,
+      });
+    }
+
+    const incomingBytes = files.reduce((sum, f) => sum + Number(f.size || 0), 0);
+    const currentTaskSize = computeTasksSizeBreakdown([enquiryId]);
+    if (currentTaskSize.totalBytes + incomingBytes > MAX_TASK_DATA_BYTES) {
+      cleanupFiles();
+      return res.status(413).json({
+        error: `This task exceeds the 200 MB storage limit (current: ${formatWholeSizeServer(currentTaskSize.totalBytes)}, upload: ${formatWholeSizeServer(incomingBytes)}). Delete some existing media before uploading more.`,
       });
     }
 
@@ -2237,35 +2256,94 @@ function buildArchiveMediaZipPath(taskId, mediaKind, category, index, originalNa
   return `media/task_${taskId}/${mediaKind}/${safeCategory}/${idx}_${safeName}`;
 }
 
-function computeArchiveStats() {
-  const closedRows = all("SELECT * FROM enquiries WHERE status = 'completed' ORDER BY id ASC");
-  const closedIds = closedRows.map((r) => r.id);
+const MAX_TASK_DATA_BYTES = 200 * 1024 * 1024; // 200 MB per task (DB + photos + audio/video)
+
+function formatWholeSizeServer(bytes) {
+  const b = Math.max(0, Number(bytes || 0));
+  if (b === 0) return '0 KB';
+  const KB = 1024;
+  const MB = KB * 1024;
+  const GB = MB * 1024;
+  const TB = GB * 1024;
+  if (b < MB) {
+    const kb = Math.max(1, Math.round(b / KB));
+    return kb >= 1024 ? '1 MB' : `${kb} KB`;
+  }
+  if (b < GB) {
+    const mb = Math.round(b / MB);
+    return mb >= 1024 ? '1 GB' : `${mb} MB`;
+  }
+  if (b < TB) {
+    const gb = Math.round(b / GB);
+    return gb >= 1024 ? '1 TB' : `${gb} GB`;
+  }
+  return `${Math.round(b / TB)} TB`;
+}
+
+function getStoredFileSizeBytes(filename, fallbackBytes = 0) {
+  const safeName = path.basename(String(filename || ''));
+  if (safeName) {
+    const fullPath = path.join(UPLOADS_DIR, safeName);
+    try {
+      if (fs.existsSync(fullPath)) {
+        return Number(fs.statSync(fullPath).size || 0);
+      }
+    } catch {}
+  }
+  return Math.max(0, Number(fallbackBytes || 0));
+}
+
+function computeTasksSizeBreakdown(taskIds) {
+  if (!Array.isArray(taskIds) || taskIds.length === 0) {
+    return { imageCount: 0, audioCount: 0, mediaBytes: 0, dataBytes: 0, totalBytes: 0 };
+  }
+  const placeholders = taskIds.map(() => '?').join(',');
+
+  let dataBytes = 0;
+  const taskRows = all(`SELECT * FROM enquiries WHERE id IN (${placeholders})`, taskIds);
+  for (const r of taskRows) dataBytes += Buffer.byteLength(JSON.stringify(r), 'utf8');
+
+  const logRows = all(`SELECT * FROM call_logs WHERE enquiry_id IN (${placeholders})`, taskIds);
+  for (const r of logRows) dataBytes += Buffer.byteLength(JSON.stringify(r), 'utf8');
+
+  const tokenRows = all(`SELECT * FROM call_tokens WHERE enquiry_id IN (${placeholders})`, taskIds);
+  for (const r of tokenRows) dataBytes += Buffer.byteLength(JSON.stringify(r), 'utf8');
+
+  const notifRows = all(`SELECT * FROM notifications WHERE enquiry_id IN (${placeholders})`, taskIds);
+  for (const r of notifRows) dataBytes += Buffer.byteLength(JSON.stringify(r), 'utf8');
+
   let imageCount = 0;
   let audioCount = 0;
   let mediaBytes = 0;
-  let dataBytes = 0;
 
-  for (const r of closedRows) {
-    dataBytes += Buffer.byteLength(JSON.stringify(r), 'utf8');
+  const imgRows = all(`SELECT * FROM enquiry_images WHERE enquiry_id IN (${placeholders})`, taskIds);
+  imageCount = imgRows.length;
+  for (const img of imgRows) {
+    dataBytes += Buffer.byteLength(JSON.stringify(img), 'utf8');
+    mediaBytes += getStoredFileSizeBytes(img.filename, img.size_bytes);
   }
 
-  if (closedIds.length > 0) {
-    const placeholders = closedIds.map(() => '?').join(',');
-    const imgStats = get(
-      `SELECT COUNT(*) AS cnt, COALESCE(SUM(size_bytes), 0) AS bytes FROM enquiry_images WHERE enquiry_id IN (${placeholders})`,
-      closedIds
-    );
-    const audStats = get(
-      `SELECT COUNT(*) AS cnt, COALESCE(SUM(size_bytes), 0) AS bytes FROM enquiry_audio WHERE enquiry_id IN (${placeholders})`,
-      closedIds
-    );
-    imageCount = Number(imgStats?.cnt || 0);
-    audioCount = Number(audStats?.cnt || 0);
-    mediaBytes = Number(imgStats?.bytes || 0) + Number(audStats?.bytes || 0);
+  const audRows = all(`SELECT * FROM enquiry_audio WHERE enquiry_id IN (${placeholders})`, taskIds);
+  audioCount = audRows.length;
+  for (const aud of audRows) {
+    dataBytes += Buffer.byteLength(JSON.stringify(aud), 'utf8');
+    mediaBytes += getStoredFileSizeBytes(aud.filename, aud.size_bytes);
   }
 
-  const totalBytes = mediaBytes + dataBytes;
-  const totalGb = (totalBytes / (1024 * 1024 * 1024)).toFixed(3);
+  return {
+    imageCount,
+    audioCount,
+    mediaBytes,
+    dataBytes,
+    totalBytes: mediaBytes + dataBytes,
+  };
+}
+
+function computeArchiveStats() {
+  const closedRows = all("SELECT id FROM enquiries WHERE status = 'completed' ORDER BY id ASC");
+  const closedIds = closedRows.map((r) => r.id);
+  const size = computeTasksSizeBreakdown(closedIds);
+  const totalBytes = size.totalBytes;
 
   const lastBatch = get('SELECT id, created_at, status FROM archive_batches ORDER BY id DESC LIMIT 1');
   const lastExportedAt = lastBatch ? lastBatch.created_at : null;
@@ -2279,13 +2357,14 @@ function computeArchiveStats() {
 
   return {
     closed_count: closedIds.length,
-    image_count: imageCount,
-    audio_count: audioCount,
-    media_count: imageCount + audioCount,
-    media_bytes: mediaBytes,
-    data_bytes: dataBytes,
+    image_count: size.imageCount,
+    audio_count: size.audioCount,
+    media_count: size.imageCount + size.audioCount,
+    media_bytes: size.mediaBytes,
+    data_bytes: size.dataBytes,
     total_bytes: totalBytes,
-    total_gb: totalGb,
+    total_size_label: formatWholeSizeServer(totalBytes),
+    total_gb: (totalBytes / (1024 * 1024 * 1024)).toFixed(3),
     cycle_days: ARCHIVE_CYCLE_DAYS,
     last_exported_at: lastExportedAt,
     days_since_last_export: daysSinceLast,

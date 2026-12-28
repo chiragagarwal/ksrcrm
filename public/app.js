@@ -2486,9 +2486,26 @@
     return `${(b / (1024 * 1024)).toFixed(2)} MB`;
   }
 
-  function formatGb(bytes) {
-    const b = Number(bytes || 0);
-    return `${(b / (1024 * 1024 * 1024)).toFixed(3)} GB`;
+  function formatWholeSize(bytes) {
+    const b = Math.max(0, Number(bytes || 0));
+    if (b === 0) return '0 KB';
+    const KB = 1024;
+    const MB = KB * 1024;
+    const GB = MB * 1024;
+    const TB = GB * 1024;
+    if (b < MB) {
+      const kb = Math.max(1, Math.round(b / KB));
+      return kb >= 1024 ? '1 MB' : `${kb} KB`;
+    }
+    if (b < GB) {
+      const mb = Math.round(b / MB);
+      return mb >= 1024 ? '1 GB' : `${mb} MB`;
+    }
+    if (b < TB) {
+      const gb = Math.round(b / GB);
+      return gb >= 1024 ? '1 TB' : `${gb} GB`;
+    }
+    return `${Math.round(b / TB)} TB`;
   }
 
   async function openArchiveSheet() {
@@ -2543,7 +2560,7 @@
                     <div>
                       <div class="archive-batch-title">Batch #${b.id} • ${esc(formatDateTime(b.created_at))}</div>
                       <div class="archive-batch-meta">
-                        ${b.item_count} closed task(s) • ${b.media_count} media file(s) • ${esc(formatBytes(b.file_size_bytes))}
+                        ${b.item_count} closed task(s) • ${b.media_count} media file(s) • ${esc(formatWholeSize(b.file_size_bytes))}
                         ${b.missing_media_count > 0 ? `<br><span style="color:var(--rose-700);font-weight:600;">${b.missing_media_count} file(s) missing on disk</span>` : ''}
                       </div>
                     </div>
@@ -2595,7 +2612,7 @@
             <span class="archive-stat-lbl">Audio Notes</span>
           </div>
           <div class="archive-stat">
-            <span class="archive-stat-num">${esc(formatGb(data.total_bytes != null ? data.total_bytes : data.media_bytes))}</span>
+            <span class="archive-stat-num">${esc(formatWholeSize(data.total_bytes != null ? data.total_bytes : data.media_bytes))}</span>
             <span class="archive-stat-lbl">Total Size</span>
           </div>
         </div>
@@ -3158,7 +3175,7 @@
               <span class="owner-small-label">${esc(t('manage_team'))}</span>
             </button>
             <button type="button" class="owner-small-btn${archiveDue ? ' is-due' : ''}" data-open-archive>
-              <span class="owner-small-count size-gb">${esc(formatGb(archiveBytes))}</span>
+              <span class="owner-small-count size-gb">${esc(formatWholeSize(archiveBytes))}</span>
               <span class="owner-small-label">Archive Closed Tasks</span>
             </button>
           </div>
