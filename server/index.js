@@ -41,6 +41,7 @@ function isValidHhMm(str) {
 function parseReminderInterval(raw, fallback = 60) {
   if (raw === undefined || raw === null || raw === '') return fallback;
   const mins = parseInt(raw, 10);
+  if (mins === 1) return 1;
   if (Number.isNaN(mins) || mins < 30 || mins > 1440 || mins % 30 !== 0) {
     return null;
   }
@@ -243,16 +244,20 @@ function requireAuth(req, res, next) {
   }
 }
 
+function isOwnerLike(user) {
+  return Boolean(user && (user.role === 'owner' || user.role === 'admin'));
+}
+
 function requireOwner(req, res, next) {
-  if (!req.user || req.user.role !== 'owner') {
-    return res.status(403).json({ error: 'Business owner access required' });
+  if (!isOwnerLike(req.user)) {
+    return res.status(403).json({ error: 'Owner or admin access required' });
   }
   next();
 }
 
 function requireOwnerOrManager(req, res, next) {
-  if (!req.user || (req.user.role !== 'owner' && req.user.role !== 'manager')) {
-    return res.status(403).json({ error: 'Owner or manager access required' });
+  if (!req.user || (req.user.role !== 'owner' && req.user.role !== 'admin' && req.user.role !== 'manager')) {
+    return res.status(403).json({ error: 'Owner, admin, or manager access required' });
   }
   next();
 }
@@ -532,6 +537,21 @@ app.patch('/api/settings', requireAuth, requireOwner, (req, res) => {
     }
     setSetting('reminder_interval_minutes', String(mins));
   }
+  if (req.body.silent_hours_enabled !== undefined) {
+    setSetting('silent_hours_enabled', req.body.silent_hours_enabled ? '1' : '0');
+  }
+  if (req.body.silent_start !== undefined) {
+    if (!isValidHhMm(req.body.silent_start)) {
+      return res.status(400).json({ error: 'Silent start time must be HH:MM' });
+    }
+    setSetting('silent_start', req.body.silent_start.trim());
+  }
+  if (req.body.silent_end !== undefined) {
+    if (!isValidHhMm(req.body.silent_end)) {
+      return res.status(400).json({ error: 'Silent end time must be HH:MM' });
+    }
+    setSetting('silent_end', req.body.silent_end.trim());
+  }
   res.json(getPublicSettings());
 });
 
@@ -545,8 +565,12 @@ app.post('/api/settings/load-sample', requireAuth, requireOwner, (req, res) => {
 // ---------------------------------------------------------------------------
 
 app.get('/api/staff', requireAuth, requireOwnerOrManager, (req, res) => {
-  const isOwner = req.user.role === 'owner';
-  const roleFilter = isOwner ? "u.role IN ('sales', 'manager')" : "u.role = 'sales'";
+  const roleFilter =
+    req.user.role === 'owner'
+      ? "u.role IN ('admin', 'manager', 'sales')"
+      : req.user.role === 'admin'
+      ? "u.role IN ('manager', 'sales')"
+      : "u.role = 'sales'";
   const rows = all(
     `SELECT u.id, u.name, u.phone, u.role, u.preferred_lang, u.work_start, u.work_end, u.weekly_off_days, u.is_active, u.created_at,
             COUNT(e.id) AS total_assigned,
@@ -582,11 +606,19 @@ app.post('/api/staff', requireAuth, requireOwnerOrManager, (req, res) => {
   const password = String(req.body.password || '').trim();
   const requestedRole = String(req.body.role || 'sales').trim().toLowerCase();
 
-  if (requestedRole !== 'sales' && requestedRole !== 'manager') {
-    return res.status(400).json({ error: 'Role must be either sales or manager' });
+  if (!['sales', 'manager', 'admin'].includes(requestedRole)) {
+    return res.status(400).json({ error: 'Role must be sales, manager, or admin' });
   }
-  if (req.user.role !== 'owner' && requestedRole !== 'sales') {
-    return res.status(403).json({ error: 'Only the business owner can add managers' });
+  if (requestedRole === 'admin') {
+    if (req.user.role !== 'owner') {
+      return res.status(403).json({ error: 'Only the business owner can add admins' });
+    }
+    const adminCountRow = get("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin'");
+    if (Number(adminCountRow?.cnt || 0) >= 2) {
+      return res.status(400).json({ error: 'Maximum of 2 admins allowed' });
+    }
+  } else if (requestedRole === 'manager' && !isOwnerLike(req.user)) {
+    return res.status(403).json({ error: 'Only the business owner or admin can add managers' });
   }
   if (!name || name.length < 2) {
     return res.status(400).json({ error: 'Member name is required' });
@@ -631,8 +663,11 @@ app.patch('/api/staff/:id', requireAuth, requireOwnerOrManager, (req, res) => {
     return res.status(404).json({ error: 'Team member not found' });
   }
 
-  // Managers can ONLY modify sales members, never other managers or owner
-  if (req.user.role !== 'owner' && existing.role !== 'sales') {
+  // Admins cannot manage other admins or owner; Managers can ONLY manage sales members
+  if (req.user.role === 'admin' && existing.role === 'admin') {
+    return res.status(403).json({ error: 'Admins cannot manage other admins or the owner' });
+  }
+  if (req.user.role === 'manager' && existing.role !== 'sales') {
     return res.status(403).json({ error: 'Managers can only manage sales members' });
   }
 
@@ -641,11 +676,21 @@ app.patch('/api/staff/:id', requireAuth, requireOwnerOrManager, (req, res) => {
 
   if (req.body.role !== undefined) {
     const nextRole = String(req.body.role).trim().toLowerCase();
-    if (nextRole !== 'sales' && nextRole !== 'manager') {
-      return res.status(400).json({ error: 'Role must be either sales or manager' });
+    if (!['sales', 'manager', 'admin'].includes(nextRole)) {
+      return res.status(400).json({ error: 'Role must be sales, manager, or admin' });
     }
-    if (req.user.role !== 'owner' && nextRole !== 'sales') {
-      return res.status(403).json({ error: 'Only the business owner can assign the manager role' });
+    if (nextRole === 'admin') {
+      if (req.user.role !== 'owner') {
+        return res.status(403).json({ error: 'Only the business owner can assign the admin role' });
+      }
+      if (existing.role !== 'admin') {
+        const adminCountRow = get("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin'");
+        if (Number(adminCountRow?.cnt || 0) >= 2) {
+          return res.status(400).json({ error: 'Maximum of 2 admins allowed' });
+        }
+      }
+    } else if (nextRole === 'manager' && !isOwnerLike(req.user)) {
+      return res.status(403).json({ error: 'Only the business owner or admin can assign the manager role' });
     }
     updates.push('role = ?');
     params.push(nextRole);
@@ -726,7 +771,10 @@ app.delete('/api/staff/:id', requireAuth, requireOwnerOrManager, (req, res) => {
   if (!existing || existing.role === 'owner') {
     return res.status(404).json({ error: 'Team member not found' });
   }
-  if (req.user.role !== 'owner' && existing.role !== 'sales') {
+  if (req.user.role === 'admin' && existing.role === 'admin') {
+    return res.status(403).json({ error: 'Admins cannot delete other admins or the owner' });
+  }
+  if (req.user.role === 'manager' && existing.role !== 'sales') {
     return res.status(403).json({ error: 'Managers can only delete sales members' });
   }
 
@@ -749,10 +797,11 @@ app.delete('/api/staff/:id', requireAuth, requireOwnerOrManager, (req, res) => {
 
 app.get('/api/enquiries/meta', requireAuth, (req, res) => {
   const { reminder_interval_minutes } = getPublicSettings();
-  const isPrivileged = req.user.role === 'owner' || req.user.role === 'manager';
+  const ownerLevel = isOwnerLike(req.user);
 
-  const where = isPrivileged ? '' : 'WHERE (assigned_to = ? OR created_by = ?)';
-  const params = isPrivileged ? [] : [req.user.id, req.user.id];
+  // Only owner and admin see wider company-wide metrics; managers and sales see personalized metrics
+  const where = ownerLevel ? '' : 'WHERE (assigned_to = ? OR created_by = ?)';
+  const params = ownerLevel ? [] : [req.user.id, req.user.id];
 
   const counts = get(
     `SELECT
@@ -780,11 +829,31 @@ app.get('/api/enquiries/meta', requireAuth, (req, res) => {
     `SELECT DISTINCT product_name FROM enquiries WHERE product_name != '' ORDER BY created_at DESC LIMIT 30`
   ).map((r) => r.product_name);
 
-  let archiveInfo = null;
+  const starredCountRow = ownerLevel
+    ? get("SELECT COUNT(*) AS cnt FROM enquiries WHERE is_starred = 1 AND status != 'completed'")
+    : get(
+        "SELECT COUNT(*) AS cnt FROM enquiries WHERE is_starred = 1 AND status != 'completed' AND (assigned_to = ? OR created_by = ?)",
+        [req.user.id, req.user.id]
+      );
+
+  // Team count strictly matches members manageable by the logged-in role
   let teamCount = null;
   if (req.user.role === 'owner') {
-    const teamRow = get("SELECT COUNT(*) AS cnt FROM users WHERE role IN ('sales', 'manager') AND is_active = 1");
+    const teamRow = get("SELECT COUNT(*) AS cnt FROM users WHERE role IN ('admin', 'manager', 'sales') AND is_active = 1");
     teamCount = Number(teamRow?.cnt || 0);
+  } else if (req.user.role === 'admin') {
+    const teamRow = get("SELECT COUNT(*) AS cnt FROM users WHERE role IN ('manager', 'sales') AND is_active = 1");
+    teamCount = Number(teamRow?.cnt || 0);
+  } else if (req.user.role === 'manager') {
+    const teamRow = get("SELECT COUNT(*) AS cnt FROM users WHERE role = 'sales' AND is_active = 1");
+    teamCount = Number(teamRow?.cnt || 0);
+  }
+
+  let archiveInfo = null;
+  let adminCount = null;
+  if (ownerLevel) {
+    const adminRow = get("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin'");
+    adminCount = Number(adminRow?.cnt || 0);
     const stats = computeArchiveStats();
     archiveInfo = {
       closed_count: stats.closed_count,
@@ -814,19 +883,20 @@ app.get('/api/enquiries/meta', requireAuth, (req, res) => {
       pending_enquiries: Number(counts.pending_enquiries || 0),
       pending_tasks: Number(counts.pending_tasks || 0),
       pending_complaints: Number(counts.pending_complaints || 0),
-      starred: Number(counts.starred_count || 0),
+      starred: Number(starredCountRow?.cnt || 0),
       snooze_requested: Number(counts.snooze_requested_count || 0),
       pending_actions: Number(counts.pending_actions_count || 0),
     },
     products,
     reminder_interval_minutes,
-    ...(archiveInfo ? { archive: archiveInfo, team_count: teamCount } : {}),
+    ...(teamCount !== null ? { team_count: teamCount } : {}),
+    ...(archiveInfo ? { archive: archiveInfo, admin_count: adminCount } : {}),
   });
 });
 
 app.get('/api/enquiries', requireAuth, (req, res) => {
   const { reminder_interval_minutes } = getPublicSettings();
-  const isPrivileged = req.user.role === 'owner' || req.user.role === 'manager';
+  const isPrivileged = isOwnerLike(req.user) || req.user.role === 'manager';
 
   const conditions = [];
   const params = [];
@@ -859,6 +929,12 @@ app.get('/api/enquiries', requireAuth, (req, res) => {
     conditions.push("e.snooze_status = 'requested' AND e.status != 'completed'");
   } else if (req.query.status === 'pending_actions') {
     conditions.push("(e.status = 'closure_requested' OR (e.snooze_status = 'requested' AND e.status != 'completed'))");
+  } else if (req.query.status === 'starred') {
+    conditions.push("e.is_starred = 1 AND e.status != 'completed'");
+    if (!isOwnerLike(req.user)) {
+      conditions.push('(e.assigned_to = ? OR e.created_by = ?)');
+      params.push(req.user.id, req.user.id);
+    }
   }
 
   if (req.query.starred === '1') {
@@ -953,10 +1029,10 @@ app.post('/api/enquiries', requireAuth, async (req, res) => {
   const isStarred = req.body.is_starred ? 1 : 0;
 
   let reminderInterval = 60; // Default 1 hour
-  if (req.user.role === 'owner' || req.user.role === 'manager') {
+  if (isOwnerLike(req.user) || req.user.role === 'manager') {
     const parsedInterval = parseReminderInterval(req.body.reminder_interval_minutes, 60);
     if (parsedInterval === null) {
-      return res.status(400).json({ error: 'Reminder frequency must be in 30-minute intervals between 0.5 and 24 hours.' });
+      return res.status(400).json({ error: 'Reminder frequency must be 1 min or in 30-minute intervals between 0.5 and 24 hours.' });
     }
     reminderInterval = parsedInterval;
   }
@@ -1007,8 +1083,8 @@ app.post('/api/enquiries', requireAuth, async (req, res) => {
       assignedTo = req.user.id;
       assignedStaff = req.user;
     } else {
-      const allowedRoles = req.user.role === 'owner'
-        ? "role IN ('sales', 'manager')"
+      const allowedRoles = isOwnerLike(req.user)
+        ? "role IN ('sales', 'manager', 'admin')"
         : "role = 'sales'";
       assignedStaff = get(
         `SELECT id, name, role, preferred_lang, is_active FROM users WHERE id = ? AND ${allowedRoles}`,
@@ -1022,9 +1098,9 @@ app.post('/api/enquiries', requireAuth, async (req, res) => {
   }
 
   const createdAt = nowIso();
-  // IMPORTANT: Sales members CANNOT directly close any request — close_now becomes closure_requested!
-  const salesProposingClosure = closeNow && req.user.role === 'sales';
-  const status = closeNow ? (salesProposingClosure ? 'closure_requested' : 'completed') : 'pending';
+  // IMPORTANT: Sales AND Manager CANNOT directly close any request — close_now becomes closure_requested!
+  const proposingClosure = closeNow && !isOwnerLike(req.user);
+  const status = closeNow ? (proposingClosure ? 'closure_requested' : 'completed') : 'pending';
 
   const result = run(
     `INSERT INTO enquiries (
@@ -1050,10 +1126,10 @@ app.post('/api/enquiries', requireAuth, async (req, res) => {
       reminderInterval,
       isStarred,
       closeNow ? completionNotes : null,
-      closeNow && !salesProposingClosure ? createdAt : null,
-      closeNow && !salesProposingClosure ? req.user.id : null,
-      salesProposingClosure ? createdAt : null,
-      salesProposingClosure ? req.user.id : null,
+      closeNow && !proposingClosure ? createdAt : null,
+      closeNow && !proposingClosure ? req.user.id : null,
+      proposingClosure ? createdAt : null,
+      proposingClosure ? req.user.id : null,
       createdAt,
       createdAt,
     ]
@@ -1080,10 +1156,10 @@ app.post('/api/enquiries', requireAuth, async (req, res) => {
     });
   }
 
-  // Notify reviewers (owner, plus managers for closure requests)
-  if (salesProposingClosure) {
+  // Notify owner & admins for closure requests
+  if (proposingClosure) {
     const shortNotes = completionNotes.length > 100 ? `${completionNotes.slice(0, 97)}...` : completionNotes;
-    await notifyOwnersAndManagers({
+    await notifyOwners({
       enquiryId,
       type: 'closure_requested',
       title: `Closure Requested (${labelEn})`,
@@ -1141,7 +1217,7 @@ app.patch('/api/enquiries/:id', requireAuth, requireOwnerOrManager, async (req, 
     return res.status(404).json({ error: 'Enquiry not found' });
   }
 
-  const isOwner = req.user.role === 'owner';
+  const isOwner = isOwnerLike(req.user);
 
   // Managers may ONLY assign/reassign enquiries — never modify details
   if (!isOwner) {
@@ -1198,7 +1274,7 @@ app.patch('/api/enquiries/:id', requireAuth, requireOwnerOrManager, async (req, 
   if (req.body.reminder_interval_minutes !== undefined) {
     const parsedInterval = parseReminderInterval(req.body.reminder_interval_minutes, 60);
     if (parsedInterval === null) {
-      return res.status(400).json({ error: 'Reminder frequency must be in 30-minute intervals between 0.5 and 24 hours.' });
+      return res.status(400).json({ error: 'Reminder frequency must be 1 min or in 30-minute intervals between 0.5 and 24 hours.' });
     }
     updates.push('reminder_interval_minutes = ?');
     params.push(parsedInterval);
@@ -1222,7 +1298,7 @@ app.patch('/api/enquiries/:id', requireAuth, requireOwnerOrManager, async (req, 
         );
       } else {
         const allowedRoles = isOwner
-          ? "role IN ('sales', 'manager')"
+          ? "role IN ('sales', 'manager', 'admin')"
           : "role = 'sales'";
         staff = get(
           `SELECT id, name, role, preferred_lang, is_active FROM users WHERE id = ? AND ${allowedRoles}`,
@@ -1320,7 +1396,7 @@ app.post(
       return res.status(404).json({ error: 'Item not found' });
     }
 
-    const isOwner = req.user.role === 'owner';
+    const isOwner = isOwnerLike(req.user);
     const isManager = req.user.role === 'manager';
     const isCreator = enquiry.created_by === req.user.id;
     const isAssigned = enquiry.assigned_to === req.user.id;
@@ -1422,7 +1498,7 @@ app.delete('/api/images/:id', requireAuth, (req, res) => {
     return res.status(404).json({ error: 'Image not found' });
   }
   const canDelete =
-    req.user.role === 'owner' ||
+    isOwnerLike(req.user) ||
     (img.uploaded_by === req.user.id && img.assigned_to === req.user.id && img.category === 'completion');
   if (!canDelete) {
     return res.status(403).json({ error: 'Permission denied' });
@@ -1467,7 +1543,7 @@ app.post(
       return res.status(404).json({ error: 'Item not found' });
     }
 
-    const isOwner = req.user.role === 'owner';
+    const isOwner = isOwnerLike(req.user);
     const isManager = req.user.role === 'manager';
     const isCreator = enquiry.created_by === req.user.id;
     const isAssigned = enquiry.assigned_to === req.user.id;
@@ -1584,7 +1660,7 @@ app.delete('/api/audio/:id', requireAuth, (req, res) => {
     return res.status(404).json({ error: 'Voice note not found' });
   }
   const canDelete =
-    req.user.role === 'owner' ||
+    isOwnerLike(req.user) ||
     (aud.uploaded_by === req.user.id && aud.assigned_to === req.user.id && aud.category === 'completion');
   if (!canDelete) {
     return res.status(403).json({ error: 'Permission denied' });
@@ -1720,7 +1796,7 @@ app.post('/api/enquiries/:id/complete', requireAuth, async (req, res) => {
     return res.status(404).json({ error: 'Item not found' });
   }
   const canComplete =
-    req.user.role === 'owner' ||
+    isOwnerLike(req.user) ||
     req.user.role === 'manager' ||
     enquiry.assigned_to === req.user.id ||
     enquiry.created_by === req.user.id;
@@ -1734,8 +1810,8 @@ app.post('/api/enquiries/:id/complete', requireAuth, async (req, res) => {
   const nameText = itemDisplayName(enquiry);
   const shortNotes = notes.length > 120 ? `${notes.slice(0, 117)}...` : notes;
 
-  // IMPORTANT: Sales members CANNOT directly close any request — they PROPOSE closure!
-  if (req.user.role === 'sales') {
+  // IMPORTANT: Sales AND Manager CANNOT directly close any request — they PROPOSE closure!
+  if (!isOwnerLike(req.user)) {
     run(
       `UPDATE enquiries
        SET status = 'closure_requested',
@@ -1747,7 +1823,7 @@ app.post('/api/enquiries/:id/complete', requireAuth, async (req, res) => {
       [notes, now, req.user.id, now, id]
     );
 
-    await notifyOwnersAndManagers({
+    await notifyOwners({
       enquiryId: id,
       type: 'closure_requested',
       title: `Closure Requested (${labelEn})`,
@@ -1762,7 +1838,7 @@ app.post('/api/enquiries/:id/complete', requireAuth, async (req, res) => {
     return res.json(serializeEnquiry(updated, req.user, reminder_interval_minutes));
   }
 
-  // Owner & Manager can close directly
+  // Only Owner & Admin can close directly
   run(
     `UPDATE enquiries
      SET status = 'completed',
@@ -1834,7 +1910,7 @@ app.post('/api/enquiries/:id/snooze-request', requireAuth, async (req, res) => {
 
   const now = nowIso();
   const untilIso = new Date(untilMs).toISOString();
-  const isPrivileged = req.user.role === 'owner' || req.user.role === 'manager';
+  const isPrivileged = isOwnerLike(req.user) || req.user.role === 'manager';
   const nextStatus = isPrivileged ? 'approved' : 'requested';
 
   run(
@@ -1970,8 +2046,8 @@ app.post('/api/enquiries/:id/snooze-clear', requireAuth, requireOwnerOrManager, 
   res.json(serializeEnquiry(updated, req.user, reminder_interval_minutes));
 });
 
-// Approve closure request (Owner & Manager only)
-app.post('/api/enquiries/:id/approve-closure', requireAuth, requireOwnerOrManager, async (req, res) => {
+// Approve closure request (Owner & Admin only)
+app.post('/api/enquiries/:id/approve-closure', requireAuth, requireOwner, async (req, res) => {
   const id = parseInt(req.params.id, 10);
   const enquiry = getEnquiryById(id);
   if (!enquiry) {
@@ -2018,8 +2094,8 @@ app.post('/api/enquiries/:id/approve-closure', requireAuth, requireOwnerOrManage
   res.json(serializeEnquiry(updated, req.user, reminder_interval_minutes));
 });
 
-// Reject closure request (Owner & Manager only — sends comment + optional media back to sales!)
-app.post('/api/enquiries/:id/reject-closure', requireAuth, requireOwnerOrManager, async (req, res) => {
+// Reject closure request (Owner & Admin only — sends comment + optional media back!)
+app.post('/api/enquiries/:id/reject-closure', requireAuth, requireOwner, async (req, res) => {
   const id = parseInt(req.params.id, 10);
   const notes = String(req.body.notes || '').trim();
   if (!notes || notes.length < 2) {

@@ -1,6 +1,6 @@
 const { all, run, getPublicSettings } = require('./db');
 const { nowIso, parseWeeklyOffDays } = require('./utils');
-const { notifyUser } = require('./push');
+const { notifyUser, isInSilentHours } = require('./push');
 
 let timer = null;
 let running = false;
@@ -62,6 +62,10 @@ async function checkAndSendReminders() {
   try {
     const { reminder_interval_minutes: defaultInterval } = getPublicSettings();
     const nowDate = new Date();
+    // Respect global silent hours set by owner
+    if (isInSilentHours(nowDate)) {
+      return { checked: 0, reminded: 0, skipped: 'silent_hours' };
+    }
     const nowMs = nowDate.getTime();
     const currentIso = nowIso();
 
@@ -96,8 +100,8 @@ async function checkAndSendReminders() {
         continue;
       }
 
-      // 3. Respect per-task reminder interval (default 60 min)
-      const intervalMin = Math.max(30, parseInt(row.reminder_interval_minutes || defaultInterval || 60, 10) || 60);
+      // 3. Respect per-task reminder interval (allows 1 min or 30-1440 min in 30m steps)
+      const intervalMin = Math.max(1, parseInt(row.reminder_interval_minutes || defaultInterval || 60, 10) || 60);
       const baseIso = row.last_reminder_at || row.assigned_at || row.created_at;
       const baseMs = Date.parse(baseIso);
       if (Number.isNaN(baseMs) || nowMs - baseMs < intervalMin * 60 * 1000) {

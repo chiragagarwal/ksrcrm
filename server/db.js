@@ -54,7 +54,7 @@ async function initDb() {
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
       phone TEXT UNIQUE NOT NULL,
-      role TEXT NOT NULL CHECK (role IN ('owner', 'manager', 'sales')),
+      role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'manager', 'sales')),
       password_hash TEXT NOT NULL,
       preferred_lang TEXT NOT NULL DEFAULT 'en',
       work_start TEXT NOT NULL DEFAULT '11:00',
@@ -397,12 +397,57 @@ async function initDb() {
     }
   }
 
+  // Safe migration for existing databases whose CHECK constraint lacks 'admin'
+  const usersTableMetaAdmin = get("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'");
+  if (usersTableMetaAdmin && usersTableMetaAdmin.sql && !usersTableMetaAdmin.sql.includes("'admin'")) {
+    db.run('PRAGMA foreign_keys = OFF;');
+    db.run('BEGIN TRANSACTION;');
+    try {
+      db.run(`
+        CREATE TABLE users_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          name TEXT NOT NULL,
+          phone TEXT UNIQUE NOT NULL,
+          role TEXT NOT NULL CHECK (role IN ('owner', 'admin', 'manager', 'sales')),
+          password_hash TEXT NOT NULL,
+          preferred_lang TEXT NOT NULL DEFAULT 'en',
+          work_start TEXT NOT NULL DEFAULT '11:00',
+          work_end TEXT NOT NULL DEFAULT '21:00',
+          weekly_off_days TEXT NOT NULL DEFAULT '[2]',
+          is_active INTEGER NOT NULL DEFAULT 1,
+          created_at TEXT NOT NULL
+        );
+      `);
+      db.run(`
+        INSERT INTO users_new (id, name, phone, role, password_hash, preferred_lang, work_start, work_end, weekly_off_days, is_active, created_at)
+        SELECT id, name, phone, role, password_hash,
+               COALESCE(preferred_lang, 'en'),
+               COALESCE(work_start, '11:00'),
+               COALESCE(work_end, '21:00'),
+               COALESCE(weekly_off_days, '[2]'),
+               is_active, created_at
+        FROM users;
+      `);
+      db.run('DROP TABLE users;');
+      db.run('ALTER TABLE users_new RENAME TO users;');
+      db.run('COMMIT;');
+    } catch (err) {
+      db.run('ROLLBACK;');
+      throw err;
+    } finally {
+      db.run('PRAGMA foreign_keys = ON;');
+    }
+  }
+
   // Initialize default settings if absent
   const defaults = {
     business_name: process.env.BUSINESS_NAME || 'KSR CRM',
     reminder_interval_minutes: String(
-      Math.max(30, parseInt(process.env.REMINDER_INTERVAL_MINUTES || '60', 10) || 60)
+      Math.max(1, parseInt(process.env.REMINDER_INTERVAL_MINUTES || '60', 10) || 60)
     ),
+    silent_hours_enabled: '0',
+    silent_start: '22:00',
+    silent_end: '08:00',
     jwt_secret: process.env.JWT_SECRET || crypto.randomBytes(48).toString('hex'),
   };
 
@@ -502,8 +547,11 @@ function getPublicSettings() {
     business_name: getSetting('business_name', 'KSR CRM'),
     reminder_interval_minutes: Math.max(
       1,
-      parseInt(getSetting('reminder_interval_minutes', '120'), 10) || 120
+      parseInt(getSetting('reminder_interval_minutes', '60'), 10) || 60
     ),
+    silent_hours_enabled: getSetting('silent_hours_enabled', '0') === '1',
+    silent_start: getSetting('silent_start', '22:00'),
+    silent_end: getSetting('silent_end', '08:00'),
   };
 }
 

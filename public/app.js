@@ -219,8 +219,52 @@
     return m ? `${t('reminder_in')} ${h}h ${m}m` : `${t('reminder_in')} ${h}h`;
   }
 
+  function isOwnerLikeRole(role) {
+    return role === 'owner' || role === 'admin';
+  }
+
+  function playAlertChime() {
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const notes = [880, 1175, 880];
+      notes.forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        const start = ctx.currentTime + i * 0.14;
+        gain.gain.setValueAtTime(0.001, start);
+        gain.gain.exponentialRampToValueAtTime(0.35, start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.001, start + 0.12);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.13);
+      });
+    } catch (_) {}
+  }
+
+  function buildTime12hOptionsHtml(selectedHhMm = '11:00') {
+    const sel = String(selectedHhMm || '11:00').trim();
+    const opts = [];
+    for (let h = 0; h < 24; h++) {
+      for (let m = 0; m < 60; m += 30) {
+        const hh = String(h).padStart(2, '0');
+        const mm = String(m).padStart(2, '0');
+        const val = `${hh}:${mm}`;
+        const h12 = h % 12 === 0 ? 12 : h % 12;
+        const ampm = h < 12 ? 'AM' : 'PM';
+        opts.push(`<option value="${val}" ${val === sel ? 'selected' : ''}>${h12}:${mm} ${ampm}</option>`);
+      }
+    }
+    return opts.join('');
+  }
+
   function formatIntervalLabel(minutes) {
     const m = Number(minutes || 60);
+    if (m === 1) return '1 min';
     const hrs = m / 60;
     if (hrs === 1) return `1 ${t('hour')}`;
     if (Number.isInteger(hrs)) return `${hrs} ${t('hours')}`;
@@ -229,7 +273,7 @@
 
   function buildReminderOptionsHtml(selectedMin = 60) {
     const sel = Number(selectedMin || 60);
-    const opts = [];
+    const opts = [`<option value="1" ${sel === 1 ? 'selected' : ''}>1 min</option>`];
     for (let mins = 30; mins <= 1440; mins += 30) {
       opts.push(`<option value="${mins}" ${mins === sel ? 'selected' : ''}>${esc(formatIntervalLabel(mins))}</option>`);
     }
@@ -836,6 +880,10 @@
         if (event.data.type === 'NAVIGATE' && event.data.url) {
           handleUrlDeepLink(event.data.url);
         } else if (event.data.type === 'PUSH_RECEIVED' && state.user) {
+          const p = event.data.payload || {};
+          if (!p.silent && (state.user.role === 'sales' || state.user.role === 'manager' || p.forceSound)) {
+            playAlertChime();
+          }
           loadAllData({ quiet: true });
         }
       });
@@ -1125,8 +1173,11 @@
       }
       if (state.filterStatus && state.filterStatus !== 'all') {
         params.set('status', state.filterStatus);
+        if (state.filterStatus === 'starred') {
+          params.set('starred', '1');
+        }
       }
-      if ((state.user.role === 'owner' || state.user.role === 'manager') && state.filterStaff) {
+      if ((isOwnerLikeRole(state.user.role) || state.user.role === 'manager') && state.filterStaff) {
         params.set('assigned_to', state.filterStaff);
       }
       if (state.searchQuery.trim()) {
@@ -1138,11 +1189,16 @@
         api(`/api/enquiries?${params.toString()}`),
         api('/api/notifications'),
       ];
-      if (state.user.role === 'owner' || state.user.role === 'manager') reqs.push(api('/api/staff'));
+      if (isOwnerLikeRole(state.user.role) || state.user.role === 'manager') reqs.push(api('/api/staff'));
 
       const results = await Promise.all(reqs);
       state.meta = results[0];
-      state.enquiries = results[1];
+      state.enquiries =
+        state.filterStatus === 'starred'
+          ? (Array.isArray(results[1]) ? results[1] : []).filter(
+              (e) => Boolean(e.is_starred) && e.status !== 'completed'
+            )
+          : results[1];
       const notifData = results[2];
       const prevId = state.lastKnownNotifId;
       state.notifications = notifData.items || [];
@@ -1158,7 +1214,7 @@
         state.lastKnownNotifId = 0;
       }
 
-      if (state.user.role === 'owner' || state.user.role === 'manager') state.staff = results[3];
+      if (isOwnerLikeRole(state.user.role) || state.user.role === 'manager') state.staff = results[3];
 
       if (!quiet) render();
       else if (state.activeTab !== 'create') render();
@@ -1448,7 +1504,7 @@
   }
 
   function openSnoozeSheet(enquiry) {
-    const isPrivileged = state.user.role === 'owner' || state.user.role === 'manager';
+    const isPrivileged = isOwnerLikeRole(state.user.role) || state.user.role === 'manager';
     const defaultDate = new Date(Date.now() + 24 * 60 * 60 * 1000);
     const pad = (n) => String(n).padStart(2, '0');
     const defaultLocal = `${defaultDate.getFullYear()}-${pad(defaultDate.getMonth() + 1)}-${pad(defaultDate.getDate())}T11:00`;
@@ -1605,7 +1661,7 @@
   async function openEnquiryDetail(id) {
     try {
       const enquiry = await api(`/api/enquiries/${id}`);
-      const isOwner = state.user.role === 'owner';
+      const isOwner = isOwnerLikeRole(state.user.role);
       const isManager = state.user.role === 'manager';
       const canManagePipeline = isOwner || isManager;
       const isOverdue = enquiry.status === 'pending' && enquiry.reminder_count > 0;
@@ -1646,7 +1702,7 @@
             .filter((s) => (isOwner || s.role === 'sales') && (s.is_active || s.id === enquiry.assigned_to))
             .map(
               (s) =>
-                `<option value="${s.id}" ${s.id === enquiry.assigned_to ? 'selected' : ''}>${esc(s.name)} (${esc(s.role === 'manager' ? t('manager') : t('sales'))})${s.is_active ? '' : ` (${t('inactive')})`}</option>`
+                `<option value="${s.id}" ${s.id === enquiry.assigned_to ? 'selected' : ''}>${esc(s.name)} (${esc(s.role === 'admin' ? 'Admin' : s.role === 'manager' ? t('manager') : t('sales'))})${s.is_active ? '' : ` (${t('inactive')})`}</option>`
             )
             .join('')
         : '';
@@ -1860,7 +1916,12 @@
               : ''
           }
           ${
-            canManagePipeline && enquiry.status === 'closure_requested'
+            isManager && enquiry.status !== 'completed' && enquiry.status !== 'closure_requested'
+              ? `<button class="btn btn-primary btn-block" id="detail-complete-btn">${ICONS.checkCircle} ${esc(t('propose_closure_btn'))}</button>`
+              : ''
+          }
+          ${
+            isOwner && enquiry.status === 'closure_requested'
               ? `<div class="button-row">
                    <button class="btn btn-emerald" id="detail-approve-closure-btn">${ICONS.check} ${esc(t('approve_closure_btn'))}</button>
                    <button class="btn btn-danger-soft" id="detail-reject-closure-btn">${esc(t('reject_closure_btn'))}</button>
@@ -1868,7 +1929,7 @@
               : ''
           }
           ${
-            canManagePipeline && enquiry.status !== 'completed' && enquiry.status !== 'closure_requested'
+            isOwner && enquiry.status !== 'completed' && enquiry.status !== 'closure_requested'
               ? `<button class="btn btn-emerald btn-block" id="detail-complete-btn">${ICONS.checkCircle} ${esc(t('mark_enquiry_closed'))}</button>`
               : ''
           }
@@ -2233,10 +2294,10 @@
         <label>${esc(t('work_hours_label'))}</label>
         <div class="work-hours-grid">
           <div>
-            <input name="work_start" type="time" value="${esc(start || '11:00')}" aria-label="${esc(t('work_start_label'))}" />
+            <select name="work_start" aria-label="${esc(t('work_start_label'))}">${buildTime12hOptionsHtml(start || '11:00')}</select>
           </div>
           <div>
-            <input name="work_end" type="time" value="${esc(end || '21:00')}" aria-label="${esc(t('work_end_label'))}" />
+            <select name="work_end" aria-label="${esc(t('work_end_label'))}">${buildTime12hOptionsHtml(end || '21:00')}</select>
           </div>
         </div>
         <div class="field-help">${esc(t('work_hours_help'))}</div>
@@ -2269,7 +2330,9 @@
   }
 
   function openAddStaffSheet() {
-    const isOwner = state.user.role === 'owner';
+    const isOwner = isOwnerLikeRole(state.user.role);
+    const isTrueOwner = state.user.role === 'owner';
+    const currentAdmins = state.staff.filter((s) => s.role === 'admin').length;
     openSheet(`
       <div class="sheet-handle"></div>
       <div class="sheet-header">
@@ -2293,6 +2356,7 @@
                 <select name="role">
                   <option value="sales">${esc(t('sales_staff'))}</option>
                   <option value="manager">${esc(t('manager'))}</option>
+                  ${isTrueOwner && currentAdmins < 2 ? `<option value="admin">Admin (${currentAdmins}/2 used)</option>` : ''}
                 </select>
               </div>`
             : ''
@@ -2379,7 +2443,10 @@
   }
 
   function openEditStaffSheet(member) {
-    const isOwner = state.user.role === 'owner';
+    const isOwner = isOwnerLikeRole(state.user.role);
+    const isTrueOwner = state.user.role === 'owner';
+    const currentAdmins = state.staff.filter((s) => s.role === 'admin').length;
+    const canPickAdmin = isTrueOwner && (member.role === 'admin' || currentAdmins < 2);
     openSheet(`
       <div class="sheet-handle"></div>
       <div class="sheet-header">
@@ -2403,6 +2470,7 @@
                 <select name="role">
                   <option value="sales" ${member.role === 'sales' ? 'selected' : ''}>${esc(t('sales_staff'))}</option>
                   <option value="manager" ${member.role === 'manager' ? 'selected' : ''}>${esc(t('manager'))}</option>
+                  ${canPickAdmin ? `<option value="admin" ${member.role === 'admin' ? 'selected' : ''}>Admin (${currentAdmins}/2 used)</option>` : ''}
                 </select>
               </div>`
             : ''
@@ -2707,9 +2775,16 @@
   }
 
   function openSettingsSheet() {
-    const isOwner = state.user.role === 'owner';
+    const isOwner = isOwnerLikeRole(state.user.role);
     const plat = getPlatform();
-    const roleLabel = isOwner ? t('business_owner') : state.user.role === 'manager' ? t('manager') : t('sales_staff');
+    const roleLabel =
+      state.user.role === 'owner'
+        ? t('business_owner')
+        : state.user.role === 'admin'
+        ? 'Admin'
+        : state.user.role === 'manager'
+        ? t('manager')
+        : t('sales_staff');
     openSheet(`
       <div class="sheet-handle"></div>
       <div class="sheet-header">
@@ -2753,6 +2828,21 @@
                 <input name="reminder_interval_minutes" type="number" min="1" max="10080" value="${esc(state.settings.reminder_interval_minutes)}" required />
                 <div class="field-help">${esc(t('reminder_interval_help'))}</div>
               </div>
+              <div class="field">
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;">
+                  <input type="checkbox" name="silent_hours_enabled" ${state.settings.silent_hours_enabled ? 'checked' : ''} style="width:auto;accent-color:var(--plum-600);" />
+                  <span>Enable Silent Hours (IST)</span>
+                </label>
+                <div class="work-hours-grid" style="margin-top:6px;">
+                  <div>
+                    <select name="silent_start" aria-label="Silent hours start">${buildTime12hOptionsHtml(state.settings.silent_start || '22:00')}</select>
+                  </div>
+                  <div>
+                    <select name="silent_end" aria-label="Silent hours end">${buildTime12hOptionsHtml(state.settings.silent_end || '08:00')}</select>
+                  </div>
+                </div>
+                <div class="field-help">No reminders or notification sounds during silent hours.</div>
+              </div>
               <button type="submit" class="btn btn-primary btn-block btn-sm">${esc(t('save_settings'))}</button>
             </form>
             <div class="info-note">${esc(t('call_privacy_note'))}</div>
@@ -2790,6 +2880,9 @@
             body: {
               business_name: fd.get('business_name'),
               reminder_interval_minutes: parseInt(fd.get('reminder_interval_minutes'), 10),
+              silent_hours_enabled: fd.get('silent_hours_enabled') === 'on',
+              silent_start: fd.get('silent_start'),
+              silent_end: fd.get('silent_end'),
             },
           });
           showToast(t('synced'), 'success');
@@ -2897,9 +2990,16 @@
     }
 
     document.title = state.settings.business_name || 'KSR CRM';
-    const isOwner = state.user.role === 'owner';
+    const isOwner = isOwnerLikeRole(state.user.role);
     const isManager = state.user.role === 'manager';
-    const roleLabel = isOwner ? t('owner') : isManager ? t('manager') : t('sales');
+    const roleLabel =
+      state.user.role === 'owner'
+        ? t('owner')
+        : state.user.role === 'admin'
+        ? 'Admin'
+        : isManager
+        ? t('manager')
+        : t('sales');
     const plat = getPlatform();
 
     const headerHtml = `
@@ -3099,7 +3199,7 @@
   }
 
   function renderCompactEnquiryRow(e) {
-    const isOwner = state.user.role === 'owner';
+    const isOwner = isOwnerLikeRole(state.user.role);
     const sm = statusMetaFor(e);
     const parts = [itemTypeBadgeText(e)];
     if (e.product_name) parts.push(e.product_name);
@@ -3127,18 +3227,23 @@
 
   function renderDashboardTab() {
     const role = state.user.role;
-    const isOwner = role === 'owner';
+    const isOwner = isOwnerLikeRole(role);
     const isManager = role === 'manager';
     const isSales = role === 'sales';
     const c = state.meta.counts;
 
-    // Requirement #8: Ultra-clean Owner Dashboard
-    // ONLY: big + button, small pending pipeline buttons per type, and small Manage Team button!
+    // Ultra-clean Owner / Admin Dashboard
     if (isOwner) {
       const teamCount =
         typeof state.meta.team_count === 'number'
           ? state.meta.team_count
-          : state.staff.filter((s) => s.is_active && (s.role === 'sales' || s.role === 'manager')).length;
+          : state.staff.filter(
+              (s) =>
+                s.is_active &&
+                (role === 'owner'
+                  ? s.role === 'sales' || s.role === 'manager' || s.role === 'admin'
+                  : s.role === 'sales' || s.role === 'manager')
+            ).length;
       const archiveBytes = state.meta.archive
         ? state.meta.archive.total_bytes != null
           ? state.meta.archive.total_bytes
@@ -3170,11 +3275,15 @@
               <span class="owner-small-count">${c.pending_actions || 0}</span>
               <span class="owner-small-label">${esc(t('pending_actions'))}</span>
             </button>
+            <button type="button" class="owner-small-btn" data-open-list="starred">
+              <span class="owner-small-count" style="color:#d97706;">${c.starred || 0}</span>
+              <span class="owner-small-label">Starred</span>
+            </button>
             <button type="button" class="owner-small-btn" data-goto-tab="team">
               <span class="owner-small-count">${teamCount}</span>
               <span class="owner-small-label">${esc(t('manage_team'))}</span>
             </button>
-            <button type="button" class="owner-small-btn${archiveDue ? ' is-due' : ''}" data-open-archive>
+            <button type="button" class="owner-small-btn${archiveDue ? ' is-due' : ''}" data-open-archive style="grid-column: span 3; min-height: 48px; flex-direction: row; gap: 10px;">
               <span class="owner-small-count size-gb">${esc(formatWholeSize(archiveBytes))}</span>
               <span class="owner-small-label">Archive Closed Tasks</span>
             </button>
@@ -3217,17 +3326,17 @@
           makeTile({ icon: ICONS.phoneLg, label: t('tile_enquiries'), count: c.enquiries, action: 'open-type', value: 'enquiry' }),
           makeTile({ icon: ICONS.listLg, label: t('tile_tasks'), count: c.tasks, action: 'open-type', value: 'task' }),
           makeTile({ icon: ICONS.alert, label: t('tile_complaints'), count: c.complaints, action: 'open-type', value: 'complaint' }),
-          makeTile({ icon: ICONS.checkLg, label: t('tile_closure_review'), count: c.closure_requested, action: 'open-list', value: 'closure_requested' }),
+          makeTile({ icon: ICONS.starFilled, label: 'Starred', count: c.starred, action: 'open-list', value: 'starred' }),
           makeTile({ icon: ICONS.plusLg, label: t('tile_new_item'), action: 'goto-tab', value: 'create' }),
-          makeTile({ icon: ICONS.usersLg, label: t('tile_team'), action: 'goto-tab', value: 'team' }),
+          makeTile({ icon: ICONS.usersLg, label: t('tile_team'), count: typeof state.meta.team_count === 'number' ? state.meta.team_count : state.staff.filter((s) => s.is_active && s.role === 'sales').length, action: 'goto-tab', value: 'team' }),
         ].join('')
       : [
           makeTile({ icon: ICONS.clockTile, label: t('tile_pending_calls'), count: c.pending, action: 'open-list', value: 'pending' }),
           makeTile({ icon: ICONS.phoneLg, label: t('tile_followup'), count: c.contacted, action: 'open-list', value: 'contacted' }),
+          makeTile({ icon: ICONS.starFilled, label: 'Starred', count: c.starred, action: 'open-list', value: 'starred' }),
           makeTile({ icon: ICONS.listLg, label: t('tile_tasks'), count: c.tasks, action: 'open-type', value: 'task' }),
           makeTile({ icon: ICONS.alert, label: t('tile_complaints'), count: c.complaints, action: 'open-type', value: 'complaint' }),
           makeTile({ icon: ICONS.plusLg, label: t('tile_add_direct'), action: 'goto-tab', value: 'create' }),
-          makeTile({ icon: ICONS.bellLg, label: t('tile_alerts'), count: state.unreadCount, action: 'goto-tab', value: 'alerts' }),
         ].join('');
 
     return `
@@ -3264,6 +3373,7 @@
 
   function currentListHeading() {
     if (state.filterStatus === 'pending_actions') return t('pending_actions');
+    if (state.filterStatus === 'starred') return 'Starred Items';
     if (state.filterStatus === 'closure_requested') return t('tile_closure_review');
     if (state.filterStaff === 'unassigned') return t('list_unassigned_enquiries');
     if (state.filterType === 'task') return t('type_tasks');
@@ -3285,6 +3395,7 @@
     ];
     const chips = [
       { key: 'all', label: t('kpi_total') },
+      { key: 'starred', label: '★ Starred' },
       { key: 'pending', label: t('kpi_pending') },
       { key: 'contacted', label: t('kpi_called') },
       { key: 'closure_requested', label: t('status_closure_requested') },
@@ -3313,10 +3424,10 @@
   function renderOwnerPipelineTab() {
     const addType = state.filterType !== 'all' ? state.filterType : 'enquiry';
     const staffOpts = state.staff
-      .filter((s) => (state.user.role === 'owner' ? s.role === 'sales' || s.role === 'manager' : s.role === 'sales'))
+      .filter((s) => (isOwnerLikeRole(state.user.role) ? ['sales', 'manager', 'admin'].includes(s.role) : s.role === 'sales'))
       .map(
         (s) =>
-          `<option value="${s.id}" ${state.filterStaff === String(s.id) ? 'selected' : ''}>${esc(s.name)}${s.role === 'manager' ? ` (${esc(t('manager'))})` : ''}</option>`
+          `<option value="${s.id}" ${state.filterStaff === String(s.id) ? 'selected' : ''}>${esc(s.name)}${s.role === 'admin' ? ' (Admin)' : s.role === 'manager' ? ` (${esc(t('manager'))})` : ''}</option>`
       )
       .join('');
 
@@ -3471,7 +3582,7 @@
   }
 
   function renderCreateEnquiryTab() {
-    const isOwner = state.user.role === 'owner';
+    const isOwner = isOwnerLikeRole(state.user.role);
     const isManager = state.user.role === 'manager';
     const isSales = state.user.role === 'sales';
     const itemType = state.createItemType || 'enquiry';
@@ -3499,7 +3610,7 @@
              ${assignableStaff
                .map(
                  (s) =>
-                   `<option value="${s.id}">${esc(s.name)} (${esc(s.role === 'manager' ? t('manager') : t('sales'))})</option>`
+                   `<option value="${s.id}">${esc(s.name)} (${esc(s.role === 'admin' ? 'Admin' : s.role === 'manager' ? t('manager') : t('sales'))})</option>`
                )
                .join('')}
            </select>
@@ -3602,7 +3713,7 @@
   }
 
   function renderTeamTab() {
-    const isOwner = state.user.role === 'owner';
+    const isOwner = isOwnerLikeRole(state.user.role);
     const cards =
       state.staff.length > 0
         ? `<div class="card-list">
@@ -3612,11 +3723,11 @@
               <div class="staff-card ${m.is_active ? '' : 'inactive'}">
                 <div class="staff-top">
                   <div class="staff-identity">
-                    <div class="avatar ${m.is_active ? '' : 'inactive'}" style="${m.role === 'manager' ? 'background:var(--blue-700);' : ''}">${esc(m.name.charAt(0).toUpperCase())}</div>
+                    <div class="avatar ${m.is_active ? '' : 'inactive'}" style="${m.role === 'admin' ? 'background:var(--plum-800);' : m.role === 'manager' ? 'background:var(--blue-700);' : ''}">${esc(m.name.charAt(0).toUpperCase())}</div>
                     <div>
                       <div class="staff-name">
                         ${esc(m.name)}
-                        <span class="status-pill ${m.role === 'manager' ? 'contacted' : 'completed'}" style="margin-left:4px;">${esc(m.role === 'manager' ? t('manager') : t('sales'))}</span>
+                        <span class="status-pill ${m.role === 'admin' ? 'overdue' : m.role === 'manager' ? 'contacted' : 'completed'}" style="margin-left:4px;">${esc(m.role === 'admin' ? 'Admin' : m.role === 'manager' ? t('manager') : t('sales'))}</span>
                         ${m.is_active ? '' : `<span class="status-pill pending" style="margin-left:4px;">${esc(t('inactive'))}</span>`}
                       </div>
                       <div class="staff-phone">${esc(m.phone)}</div>
@@ -3690,7 +3801,7 @@
         : `<div class="empty-state">
              <div class="empty-icon">${ICONS.bell}</div>
              <h3>${esc(t('no_alerts_title'))}</h3>
-             <p>${esc(state.user.role === 'owner' ? t('no_alerts_owner') : t('no_alerts_sales'))}</p>
+             <p>${esc(isOwnerLikeRole(state.user.role) ? t('no_alerts_owner') : t('no_alerts_sales'))}</p>
            </div>`;
 
     return `
@@ -4003,7 +4114,7 @@
         closingWrap.classList.toggle('hidden', !checked);
         const notesInput = appEl.querySelector('#eq-closing-notes');
         if (notesInput) notesInput.required = checked;
-        submitBtnLabel.innerHTML = `${ICONS.plus} ${esc(checked ? t('create_close_btn') : state.user.role === 'owner' ? t('create_assign_btn') : t('create_save_btn'))}`;
+        submitBtnLabel.innerHTML = `${ICONS.plus} ${esc(checked ? t('create_close_btn') : isOwnerLikeRole(state.user.role) ? t('create_assign_btn') : t('create_save_btn'))}`;
       });
     }
 
@@ -4051,13 +4162,13 @@
             state.createDraftAudio = [];
           }
           showToast(
-            closeNow && state.user.role === 'sales' ? t('propose_closure_toast') : t('synced'),
+            closeNow && !isOwnerLikeRole(state.user.role) ? t('propose_closure_toast') : t('synced'),
             'success'
           );
           state.activeTab = 'list';
           state.filterType = state.createItemType || 'all';
           state.filterStatus = closeNow
-            ? state.user.role === 'sales'
+            ? !isOwnerLikeRole(state.user.role)
               ? 'closure_requested'
               : 'completed'
             : 'all';
@@ -4067,7 +4178,7 @@
           errBox.textContent = err.message;
           errBox.classList.remove('hidden');
           btn.disabled = false;
-          btn.innerHTML = `${ICONS.plus} ${esc(closeNow ? t('create_close_btn') : state.user.role === 'owner' ? t('create_assign_btn') : t('create_save_btn'))}`;
+          btn.innerHTML = `${ICONS.plus} ${esc(closeNow ? t('create_close_btn') : isOwnerLikeRole(state.user.role) ? t('create_assign_btn') : t('create_save_btn'))}`;
         }
       });
     }

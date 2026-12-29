@@ -1,6 +1,29 @@
 const webpush = require('web-push');
-const { all, run, getSetting, setSetting } = require('./db');
+const { all, get, run, getSetting, setSetting, getPublicSettings } = require('./db');
 const { nowIso } = require('./utils');
+
+function isInSilentHours(nowDate = new Date()) {
+  const settings = getPublicSettings();
+  if (!settings.silent_hours_enabled) return false;
+  const parseMin = (hhmm, fallback) => {
+    const m = String(hhmm || '').trim().match(/^(\d{1,2}):(\d{2})$/);
+    if (!m) return fallback;
+    const h = parseInt(m[1], 10);
+    const min = parseInt(m[2], 10);
+    if (h < 0 || h > 23 || min < 0 || min > 59) return fallback;
+    return h * 60 + min;
+  };
+  const startMin = parseMin(settings.silent_start, 22 * 60);
+  const endMin = parseMin(settings.silent_end, 8 * 60);
+  if (startMin === endMin) return false;
+  const ist = new Date(nowDate.getTime() + 5.5 * 60 * 60 * 1000);
+  const nowMin = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+  if (startMin < endMin) {
+    return nowMin >= startMin && nowMin < endMin;
+  }
+  // Overnight window e.g. 22:00 -> 08:00
+  return nowMin >= startMin || nowMin < endMin;
+}
 
 let configured = false;
 
@@ -121,6 +144,10 @@ async function notifyUser({ userId, enquiryId = null, type, title, body, url = n
 
   const notificationId = result.lastInsertRowid;
   const targetUrl = url || (enquiryId ? `/?enquiry=${enquiryId}` : '/');
+  const inSilent = isInSilentHours();
+  const recipient = get('SELECT role FROM users WHERE id = ?', [userId]);
+  const isStaffOrMgr = recipient && (recipient.role === 'sales' || recipient.role === 'manager');
+  const forceAlert = !inSilent && isStaffOrMgr;
 
   const pushResult = await sendPushToUser(userId, {
     id: notificationId,
@@ -131,8 +158,11 @@ async function notifyUser({ userId, enquiryId = null, type, title, body, url = n
     url: targetUrl,
     tag: tag || (enquiryId ? `enquiry-${enquiryId}-${type}` : `ksr-${notificationId}`),
     actions: actions || undefined,
-    requireInteraction: type === 'reminder' || type === 'assigned',
-    urgency: 'high',
+    silent: inSilent,
+    forceSound: forceAlert,
+    vibrate: inSilent ? [] : forceAlert ? [300, 120, 300, 120, 400] : [200, 100, 200],
+    requireInteraction: !inSilent && (forceAlert || type === 'reminder' || type === 'assigned'),
+    urgency: inSilent ? 'normal' : 'high',
     timestamp: Date.now(),
   }).catch((err) => ({ sent: 0, failed: 1, errors: [err.message] }));
 
@@ -153,7 +183,7 @@ async function notifyUser({ userId, enquiryId = null, type, title, body, url = n
  * Sends a notification to all active business owners (respecting each owner's preferred_lang).
  */
 async function notifyOwners({ enquiryId = null, type, title, body, hiTitle = null, hiBody = null, url = null }) {
-  const owners = all("SELECT id, preferred_lang FROM users WHERE role = 'owner' AND is_active = 1");
+  const owners = all("SELECT id, preferred_lang FROM users WHERE role IN ('owner', 'admin') AND is_active = 1");
   const results = [];
   for (const owner of owners) {
     const useHi = owner.preferred_lang === 'hi' && hiTitle && hiBody;
@@ -174,7 +204,7 @@ async function notifyOwners({ enquiryId = null, type, title, body, hiTitle = nul
  * Sends a notification to all active business owners and managers.
  */
 async function notifyOwnersAndManagers({ enquiryId = null, type, title, body, hiTitle = null, hiBody = null, url = null }) {
-  const reviewers = all("SELECT id, preferred_lang FROM users WHERE role IN ('owner', 'manager') AND is_active = 1");
+  const reviewers = all("SELECT id, preferred_lang FROM users WHERE role IN ('owner', 'admin', 'manager') AND is_active = 1");
   const results = [];
   for (const r of reviewers) {
     const useHi = r.preferred_lang === 'hi' && hiTitle && hiBody;
@@ -199,4 +229,5 @@ module.exports = {
   notifyUser,
   notifyOwners,
   notifyOwnersAndManagers,
+  isInSilentHours,
 };

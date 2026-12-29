@@ -1,10 +1,10 @@
-const CACHE_NAME = 'ksr-crm-v14';
+const CACHE_NAME = 'ksr-crm-v17';
 const APP_SHELL = [
   '/',
   '/index.html',
-  '/styles.css?v=14',
-  '/i18n.js?v=14',
-  '/app.js?v=14',
+  '/styles.css?v=17',
+  '/i18n.js?v=17',
+  '/app.js?v=17',
   '/manifest.json',
   '/icons/icon-180.png',
   '/icons/icon-192.png',
@@ -100,24 +100,37 @@ self.addEventListener('push', (event) => {
     }
   }
 
+  const isSilent = Boolean(data.silent);
   const options = {
     body: data.body,
     icon: '/icons/icon-192.png',
     badge: '/icons/badge-96.png',
     tag: data.tag || `ksr-${Date.now()}`,
-    renotify: true,
-    requireInteraction: Boolean(data.requireInteraction),
-    silent: false,
+    renotify: !isSilent,
+    requireInteraction: !isSilent && Boolean(data.requireInteraction),
+    silent: isSilent,
     data: {
       url: data.url || '/',
       enquiryId: data.enquiryId || null,
       type: data.type || 'info',
+      forceSound: Boolean(data.forceSound),
+      silent: isSilent,
     },
   };
 
   // Safe optional properties (ignored gracefully on iOS Safari)
   try {
-    options.vibrate = data.type === 'reminder' ? [220, 100, 220, 100, 220] : [180, 80, 180];
+    if (isSilent) {
+      options.vibrate = [];
+    } else if (Array.isArray(data.vibrate)) {
+      options.vibrate = data.vibrate;
+    } else {
+      options.vibrate = data.forceSound
+        ? [300, 120, 300, 120, 400]
+        : data.type === 'reminder'
+        ? [220, 100, 220, 100, 220]
+        : [180, 80, 180];
+    }
     if (Array.isArray(data.actions) && data.actions.length > 0) {
       options.actions = data.actions;
     }
