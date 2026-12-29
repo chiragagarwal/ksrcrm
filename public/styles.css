@@ -2624,3 +2624,35 @@ button {
   margin-top: 2px;
   accent-color: var(--plum-600);
 }
+
+.storage-warning-banner {
+  width: 100%;
+  text-align: left;
+  border-radius: 14px;
+  padding: 11px 13px;
+  background: #fef3c7;
+  border: 1.5px solid #f59e0b;
+  color: #92400e;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.storage-warning-banner strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: #78350f;
+}
+
+.storage-warning-banner svg {
+  width: 15px;
+  height: 15px;
+}
+
+.storage-warning-banner:active {
+  transform: scale(0.99);
+}

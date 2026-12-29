@@ -448,6 +448,7 @@ async function initDb() {
     silent_hours_enabled: '0',
     silent_start: '22:00',
     silent_end: '08:00',
+    storage_warning_mb: '500',
     jwt_secret: process.env.JWT_SECRET || crypto.randomBytes(48).toString('hex'),
   };
 
@@ -552,6 +553,7 @@ function getPublicSettings() {
     silent_hours_enabled: getSetting('silent_hours_enabled', '0') === '1',
     silent_start: getSetting('silent_start', '22:00'),
     silent_end: getSetting('silent_end', '08:00'),
+    storage_warning_mb: Math.max(1, parseInt(getSetting('storage_warning_mb', '500'), 10) || 500),
   };
 }
 

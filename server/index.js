@@ -552,6 +552,13 @@ app.patch('/api/settings', requireAuth, requireOwner, (req, res) => {
     }
     setSetting('silent_end', req.body.silent_end.trim());
   }
+  if (req.body.storage_warning_mb !== undefined) {
+    const mb = parseInt(req.body.storage_warning_mb, 10);
+    if (Number.isNaN(mb) || mb < 1 || mb > 1048576) {
+      return res.status(400).json({ error: 'Storage warning threshold must be between 1 and 1048576 MB' });
+    }
+    setSetting('storage_warning_mb', String(mb));
+  }
   res.json(getPublicSettings());
 });
 
@@ -851,6 +858,7 @@ app.get('/api/enquiries/meta', requireAuth, (req, res) => {
 
   let archiveInfo = null;
   let adminCount = null;
+  let storageInfo = null;
   if (ownerLevel) {
     const adminRow = get("SELECT COUNT(*) AS cnt FROM users WHERE role = 'admin'");
     adminCount = Number(adminRow?.cnt || 0);
@@ -865,6 +873,24 @@ app.get('/api/enquiries/meta', requireAuth, (req, res) => {
       last_exported_at: stats.last_exported_at,
       days_since_last_export: stats.days_since_last_export,
       is_due: stats.is_due,
+    };
+
+    const allStorage = getOverallStorageStats();
+    const settings = getPublicSettings();
+    const warningMb = Math.max(1, Number(settings.storage_warning_mb || 500));
+    const warningBytes = warningMb * 1024 * 1024;
+    storageInfo = {
+      used_bytes: allStorage.usedBytes,
+      db_bytes: allStorage.dbBytes,
+      media_bytes: allStorage.mediaBytes,
+      used_label: allStorage.usedLabel,
+      warning_mb: warningMb,
+      warning_bytes: warningBytes,
+      warning_label: formatWholeSizeServer(warningBytes),
+      warning_active: allStorage.usedBytes > warningBytes,
+      limit_bytes: MAX_TOTAL_STORAGE_BYTES,
+      limit_label: '700 MB',
+      limit_exceeded: allStorage.usedBytes > MAX_TOTAL_STORAGE_BYTES,
     };
   }
 
@@ -890,7 +916,7 @@ app.get('/api/enquiries/meta', requireAuth, (req, res) => {
     products,
     reminder_interval_minutes,
     ...(teamCount !== null ? { team_count: teamCount } : {}),
-    ...(archiveInfo ? { archive: archiveInfo, admin_count: adminCount } : {}),
+    ...(archiveInfo ? { archive: archiveInfo, admin_count: adminCount, storage: storageInfo } : {}),
   });
 });
 
@@ -1008,6 +1034,10 @@ app.get('/api/enquiries/:id', requireAuth, (req, res) => {
 });
 
 app.post('/api/enquiries', requireAuth, async (req, res) => {
+  const storageCheck = checkTotalStorageLimit(0);
+  if (storageCheck.blocked) {
+    return res.status(507).json({ error: storageCheck.error });
+  }
   const itemType = ['enquiry', 'task', 'complaint'].includes(req.body.item_type)
     ? req.body.item_type
     : 'enquiry';
@@ -1211,6 +1241,10 @@ app.post('/api/enquiries', requireAuth, async (req, res) => {
 });
 
 app.patch('/api/enquiries/:id', requireAuth, requireOwnerOrManager, async (req, res) => {
+  const storageCheck = checkTotalStorageLimit(0);
+  if (storageCheck.blocked) {
+    return res.status(507).json({ error: storageCheck.error });
+  }
   const id = parseInt(req.params.id, 10);
   const existing = get('SELECT * FROM enquiries WHERE id = ?', [id]);
   if (!existing) {
@@ -1422,6 +1456,11 @@ app.post(
     }
 
     const incomingBytes = files.reduce((sum, f) => sum + Number(f.size || 0), 0);
+    const totalCheck = checkTotalStorageLimit(incomingBytes);
+    if (totalCheck.blocked) {
+      cleanupFiles();
+      return res.status(507).json({ error: totalCheck.error });
+    }
     const currentTaskSize = computeTasksSizeBreakdown([enquiryId]);
     if (currentTaskSize.totalBytes + incomingBytes > MAX_TASK_DATA_BYTES) {
       cleanupFiles();
@@ -1569,6 +1608,11 @@ app.post(
     }
 
     const incomingBytes = files.reduce((sum, f) => sum + Number(f.size || 0), 0);
+    const totalCheck = checkTotalStorageLimit(incomingBytes);
+    if (totalCheck.blocked) {
+      cleanupFiles();
+      return res.status(507).json({ error: totalCheck.error });
+    }
     const currentTaskSize = computeTasksSizeBreakdown([enquiryId]);
     if (currentTaskSize.totalBytes + incomingBytes > MAX_TASK_DATA_BYTES) {
       cleanupFiles();
@@ -1784,6 +1828,10 @@ app.get('/api/call/:token', (req, res) => {
 // ---------------------------------------------------------------------------
 
 app.post('/api/enquiries/:id/complete', requireAuth, async (req, res) => {
+  const storageCheck = checkTotalStorageLimit(0);
+  if (storageCheck.blocked) {
+    return res.status(507).json({ error: storageCheck.error });
+  }
   const id = parseInt(req.params.id, 10);
   const notes = String(req.body.notes || '').trim();
 
@@ -1877,6 +1925,10 @@ app.post('/api/enquiries/:id/complete', requireAuth, async (req, res) => {
 
 // Toggle or set Star (priority) on any task/enquiry/complaint
 app.post('/api/enquiries/:id/star', requireAuth, (req, res) => {
+  const storageCheck = checkTotalStorageLimit(0);
+  if (storageCheck.blocked) {
+    return res.status(507).json({ error: storageCheck.error });
+  }
   const id = parseInt(req.params.id, 10);
   const existing = get('SELECT id, is_starred, assigned_to, created_by FROM enquiries WHERE id = ?', [id]);
   if (!existing) {
@@ -1894,6 +1946,10 @@ app.post('/api/enquiries/:id/star', requireAuth, (req, res) => {
 
 // Request or directly apply snooze reminder until a specific date/time
 app.post('/api/enquiries/:id/snooze-request', requireAuth, async (req, res) => {
+  const storageCheck = checkTotalStorageLimit(0);
+  if (storageCheck.blocked) {
+    return res.status(507).json({ error: storageCheck.error });
+  }
   const id = parseInt(req.params.id, 10);
   const rawUntil = String(req.body.snooze_until || '').trim();
   const reason = String(req.body.snooze_reason || '').trim();
@@ -2048,6 +2104,10 @@ app.post('/api/enquiries/:id/snooze-clear', requireAuth, requireOwnerOrManager, 
 
 // Approve closure request (Owner & Admin only)
 app.post('/api/enquiries/:id/approve-closure', requireAuth, requireOwner, async (req, res) => {
+  const storageCheck = checkTotalStorageLimit(0);
+  if (storageCheck.blocked) {
+    return res.status(507).json({ error: storageCheck.error });
+  }
   const id = parseInt(req.params.id, 10);
   const enquiry = getEnquiryById(id);
   if (!enquiry) {
@@ -2096,6 +2156,10 @@ app.post('/api/enquiries/:id/approve-closure', requireAuth, requireOwner, async 
 
 // Reject closure request (Owner & Admin only — sends comment + optional media back!)
 app.post('/api/enquiries/:id/reject-closure', requireAuth, requireOwner, async (req, res) => {
+  const storageCheck = checkTotalStorageLimit(0);
+  if (storageCheck.blocked) {
+    return res.status(507).json({ error: storageCheck.error });
+  }
   const id = parseInt(req.params.id, 10);
   const notes = String(req.body.notes || '').trim();
   if (!notes || notes.length < 2) {
@@ -2333,6 +2397,36 @@ function buildArchiveMediaZipPath(taskId, mediaKind, category, index, originalNa
 }
 
 const MAX_TASK_DATA_BYTES = 200 * 1024 * 1024; // 200 MB per task (DB + photos + audio/video)
+const MAX_TOTAL_STORAGE_BYTES = 700 * 1024 * 1024; // 700 MB overall hard cap (DB + all open/closed media)
+
+function getOverallStorageStats() {
+  const allTaskIds = all('SELECT id FROM enquiries').map((r) => r.id);
+  const allSize = computeTasksSizeBreakdown(allTaskIds);
+  let dbFileBytes = 0;
+  try {
+    if (fs.existsSync(DB_PATH)) dbFileBytes = Number(fs.statSync(DB_PATH).size || 0);
+  } catch {}
+  const dbBytes = Math.max(dbFileBytes, allSize.dataBytes);
+  const usedBytes = dbBytes + allSize.mediaBytes;
+  return {
+    dbBytes,
+    mediaBytes: allSize.mediaBytes,
+    usedBytes,
+    usedLabel: formatWholeSizeServer(usedBytes),
+  };
+}
+
+function checkTotalStorageLimit(extraBytes = 0) {
+  const s = getOverallStorageStats();
+  if (s.usedBytes + extraBytes > MAX_TOTAL_STORAGE_BYTES) {
+    return {
+      blocked: true,
+      error: `Storage limit exceeded (${s.usedLabel} / 700 MB). No new tasks or task modifications are allowed until the owner archives and deletes closed tasks.`,
+      ...s,
+    };
+  }
+  return { blocked: false, ...s };
+}
 
 function formatWholeSizeServer(bytes) {
   const b = Math.max(0, Number(bytes || 0));

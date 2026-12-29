@@ -2843,6 +2843,11 @@
                 </div>
                 <div class="field-help">No reminders or notification sounds during silent hours.</div>
               </div>
+              <div class="field">
+                <label>Storage Warning Threshold (MB)</label>
+                <input name="storage_warning_mb" type="number" min="1" max="1048576" value="${esc(state.settings.storage_warning_mb || 500)}" required />
+                <div class="field-help">Show a warning on the owner dashboard when overall data + media (open &amp; closed) exceeds this size.${state.meta.storage ? ` Currently used: ${esc(formatWholeSize(state.meta.storage.used_bytes))}.` : ''}</div>
+              </div>
               <button type="submit" class="btn btn-primary btn-block btn-sm">${esc(t('save_settings'))}</button>
             </form>
             <div class="info-note">${esc(t('call_privacy_note'))}</div>
@@ -2883,6 +2888,7 @@
               silent_hours_enabled: fd.get('silent_hours_enabled') === 'on',
               silent_start: fd.get('silent_start'),
               silent_end: fd.get('silent_end'),
+              storage_warning_mb: parseInt(fd.get('storage_warning_mb'), 10),
             },
           });
           showToast(t('synced'), 'success');
@@ -3250,9 +3256,22 @@
           : state.meta.archive.media_bytes || 0
         : 0;
       const archiveDue = Boolean(state.meta.archive && state.meta.archive.is_due);
+      const storageLimitHit = Boolean(state.meta.storage && state.meta.storage.limit_exceeded);
+      const storageWarn = storageLimitHit || Boolean(state.meta.storage && state.meta.storage.warning_active);
+      const storageBannerHtml = storageWarn
+        ? `<button type="button" class="storage-warning-banner" data-open-archive style="${storageLimitHit ? 'background:#fee2e2;border-color:#dc2626;color:#991b1b;' : ''}">
+             <strong>${ICONS.alert} ${storageLimitHit ? 'Storage Limit Exceeded (700 MB)' : 'Storage Warning'}</strong>
+             <span>${
+               storageLimitHit
+                 ? `Total space used (${esc(formatWholeSize(state.meta.storage.used_bytes))}) exceeds the 700 MB cap. New tasks &amp; edits are blocked until closed tasks are archived and deleted.`
+                 : `Total space used (${esc(formatWholeSize(state.meta.storage.used_bytes))}) exceeds your ${esc(state.meta.storage.warning_label)} limit. Tap to archive closed tasks.`
+             }</span>
+           </button>`
+        : '';
 
       return `
         <div class="owner-dash-wrap">
+          ${storageBannerHtml}
           <button type="button" class="owner-big-plus-btn" data-goto-tab="create">
             <div class="owner-big-plus-circle">${ICONS.plusLg}</div>
             <span class="owner-big-plus-label">${esc(t('add_new'))}</span>
