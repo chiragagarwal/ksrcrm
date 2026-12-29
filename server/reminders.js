@@ -64,6 +64,7 @@ async function checkAndSendReminders() {
     const nowDate = new Date();
     // Respect global silent hours set by owner
     if (isInSilentHours(nowDate)) {
+      console.log('[reminders] Skipped check: currently inside global silent hours (IST)');
       return { checked: 0, reminded: 0, skipped: 'silent_hours' };
     }
     const nowMs = nowDate.getTime();
@@ -71,6 +72,7 @@ async function checkAndSendReminders() {
 
     const candidateRows = all(
       `SELECT e.id, e.item_type, e.title, e.customer_name, e.product_name, e.assigned_to,
+              e.status, e.call_count,
               e.reminder_count, e.reminder_interval_minutes,
               e.snooze_until, e.snooze_status,
               e.assigned_at, e.last_reminder_at, e.created_at,
@@ -78,33 +80,39 @@ async function checkAndSendReminders() {
               u.work_start, u.work_end, u.weekly_off_days
        FROM enquiries e
        INNER JOIN users u ON u.id = e.assigned_to
-       WHERE e.status = 'pending'
-         AND e.call_count = 0
+       WHERE e.status IN ('pending', 'contacted')
          AND e.assigned_to IS NOT NULL
          AND u.is_active = 1`
     );
 
     let reminded = 0;
+    let skippedSnoozed = 0;
+    let skippedSchedule = 0;
+    let skippedInterval = 0;
 
     for (const row of candidateRows) {
       // 1. Respect approved snooze
       if (row.snooze_status === 'approved' && row.snooze_until) {
         const snoozeMs = Date.parse(row.snooze_until);
         if (!Number.isNaN(snoozeMs) && nowMs < snoozeMs) {
+          skippedSnoozed += 1;
           continue;
         }
       }
 
       // 2. Respect staff IST work hours & weekly off days
       if (!isWithinWorkSchedule(row, nowDate)) {
+        skippedSchedule += 1;
         continue;
       }
 
       // 3. Respect per-task reminder interval (allows 1 min or 30-1440 min in 30m steps)
+      // Small 2s grace avoids missing a tick due to sub-second setInterval drift
       const intervalMin = Math.max(1, parseInt(row.reminder_interval_minutes || defaultInterval || 60, 10) || 60);
       const baseIso = row.last_reminder_at || row.assigned_at || row.created_at;
       const baseMs = Date.parse(baseIso);
-      if (Number.isNaN(baseMs) || nowMs - baseMs < intervalMin * 60 * 1000) {
+      if (Number.isNaN(baseMs) || nowMs - baseMs < intervalMin * 60 * 1000 - 2000) {
+        skippedInterval += 1;
         continue;
       }
 
@@ -118,26 +126,57 @@ async function checkAndSendReminders() {
 
       const isHi = row.staff_lang === 'hi';
       const label = displayLabelFor(row);
-      await notifyUser({
+      const isPostCall = row.status === 'contacted' || Number(row.call_count || 0) > 0;
+      const notifTitle = isPostCall
+        ? isHi
+          ? `कार्रवाई रिमाइंडर #${nextCount}`
+          : `Action Reminder #${nextCount}`
+        : isHi
+        ? `फॉलो-अप रिमाइंडर #${nextCount}`
+        : `Follow-up Reminder #${nextCount}`;
+      const notifBody = isPostCall
+        ? isHi
+          ? `${label} — कृपया समाप्ति का प्रस्ताव रखें या स्नूज़ सेट करें। खोलने के लिए टैप करें।`
+          : `${label} — please propose closure or set a snooze reminder. Tap to open.`
+        : isHi
+        ? `${label} पर कार्रवाई लंबित है। खोलने के लिए टैप करें।`
+        : `${label} is still awaiting your action. Tap to open.`;
+
+      const notifRes = await notifyUser({
         userId: row.assigned_to,
         enquiryId: row.id,
         type: 'reminder',
-        title: isHi ? `फॉलो-अप रिमाइंडर #${nextCount}` : `Follow-up Reminder #${nextCount}`,
-        body: isHi
-          ? `${label} पर कार्रवाई लंबित है। खोलने के लिए टैप करें।`
-          : `${label} is still awaiting your action. Tap to open.`,
+        title: notifTitle,
+        body: notifBody,
         url: `/?enquiry=${row.id}`,
-        tag: `reminder-${row.id}`,
+        // Unique tag per reminder ensures iOS/Android always pop up a fresh notification banner
+        tag: `reminder-${row.id}-${nextCount}`,
         actions: [{ action: 'open', title: isHi ? 'खोलें' : 'Open' }],
       });
 
+      const pushSent = notifRes && notifRes.push ? notifRes.push.sent : 0;
+      console.log(
+        `[reminders] Sent reminder #${nextCount} for task #${row.id} (${row.staff_name}, interval=${intervalMin}m, push_sent=${pushSent})`
+      );
       reminded += 1;
+    }
+
+    if (reminded === 0 && candidateRows.length > 0 && (skippedSchedule > 0 || skippedSnoozed > 0)) {
+      console.log(
+        `[reminders] Checked ${candidateRows.length}: reminded=0, skipped_schedule=${skippedSchedule}, skipped_snoozed=${skippedSnoozed}, skipped_interval=${skippedInterval}`
+      );
     }
 
     const cleanupIso = new Date(Date.now() - 60 * 60 * 1000).toISOString();
     run('DELETE FROM call_tokens WHERE expires_at < ?', [cleanupIso]);
 
-    return { checked: candidateRows.length, reminded };
+    return {
+      checked: candidateRows.length,
+      reminded,
+      skipped_schedule: skippedSchedule,
+      skipped_snoozed: skippedSnoozed,
+      skipped_interval: skippedInterval,
+    };
   } catch (err) {
     console.error('[reminders] Error checking reminders:', err);
     return { checked: 0, reminded: 0, error: err.message };
@@ -151,9 +190,10 @@ function startReminderScheduler() {
   setTimeout(() => {
     checkAndSendReminders().catch(() => {});
   }, 5000);
+  // Check every 20s so 1-minute reminders fire promptly without missing a 60s boundary
   timer = setInterval(() => {
     checkAndSendReminders().catch(() => {});
-  }, 60 * 1000);
+  }, 20 * 1000);
 }
 
 function stopReminderScheduler() {
